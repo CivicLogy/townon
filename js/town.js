@@ -4,6 +4,7 @@
 //   options: assetBase (folder with town/), reducedMotion, bubble (false: the page draws its own),
 //            padding { top, right, bottom, left } in px that other things cover, onFrame() after each drawn frame,
 //            swap (for tests: replaces the list "swap" of town.json)
+//   A topic can carry a place, the name of a tile: 'library@factory' stands there instead of in its own cell; '@villa' only raises that tile.
 //   react(topicId, label)  turns the town, the topic's tile floats up, the rest turns pale and goes out of focus; the newest call wins
 //                          the same topic again does nothing while its tile is up; after land() or bloom() the tile
 //                          pops up again and the rest turns pale and blurred, without a turn or an exchange
@@ -27,11 +28,10 @@
 
 // Tile of each topic.
 const TILE = {
-  streetlight: 'villa', crosswalk: 'crossroads', bench: 'home', trash: 'shops', bus: 'apartment',
   park: 'park', parking: 'factory', playground: 'apartment', library: 'shops', sports: 'factory', market: 'market', seaside: 'sea',
 };
-// Topics whose bubble stands higher (m), because it would cover the middle of the tile.
-const OVER = { crosswalk: 7 };
+// Tiles whose bubble stands higher (m), because it would cover the middle of the tile.
+const OVER = { crossroads: 7 };
 const FLOAT = 27;                                // m, height of the floating tile; it needs about 22 to turn over
 const CLEAR = 20, TURNOVER = [9.5, 0.82];        // m, height at which it begins to turn over; spring of the turn
 const MID = -1.75;                               // middle of the tile, about which it turns
@@ -247,8 +247,8 @@ async function createScene(root, base, plan) {
 
   return {
     canvas, shapes,
-    // Puts a replacement tile into graphics memory, or takes it out again.
-    add(id, { bin, pic }, n) { extra[id] = build(n, bin, pic); extra[id].mesh.visible = false; renderer.initTexture(extra[id].map); },
+    // Puts a replacement tile into graphics memory, or takes it out again. made: the cell its picture was made for.
+    add(id, { bin, pic }, n, made = n) { extra[id] = build(n, bin, pic); extra[id].mesh.rotation.y = (plan.tiles[n].turn - plan.tiles[made].turn) * QUARTER; extra[id].mesh.visible = false; renderer.initTexture(extra[id].map); },
     // A tile of the town once more in cell n, turned the way that cell looks out.
     again(id, name, n) {
       const { g, map } = blocks[name].own;
@@ -439,12 +439,23 @@ export async function createTown(container, {
   });
   const wide = Math.max(...sides.map((b) => b.u1 - b.u0)), tall = Math.max(...sides.map((b) => b.v1 - b.v0));
 
-  const names = Object.keys(plan.tiles), swaps = still ? {} : swap || plan.swap || {};
+  const names = Object.keys(plan.tiles), list = still ? {} : swap || plan.swap || {};
+  // Exchange that belongs to a topic with or without a place: { tile, cell, top, made }, or null.
+  const known = {};
+  function swapOf(id) {
+    if (id in known) return known[id];
+    const [topic, at] = id.split('@'), it = list[topic];
+    return known[id] = it ? { ...it, cell: at || it.cell, made: it.cell } : null;
+  }
   function cell(name, over = 0) {
     const tile = Object.hasOwn(plan.tiles, name) ? plan.tiles[name] : null;
     return tile && { name, tile, x: tile.pos[0], z: tile.pos[1], over };
   }
-  const place = (id) => cell(swaps[id] ? swaps[id].cell : TILE[id], OVER[id]);
+  function place(id) {
+    if (!id) return null;
+    const it = swapOf(id), [topic, at] = id.split('@'), name = it ? it.cell : at || TILE[topic];
+    return cell(name, it ? 0 : OVER[name]);
+  }
 
   const free = { top: 0, right: 0, bottom: 0, left: 0, ...padding };
   const size = () => ({ w: Math.max(1, root.clientWidth), h: Math.max(1, root.clientHeight) });
@@ -453,7 +464,7 @@ export async function createTown(container, {
   // Each tile: height y, stretch q, their speeds, amount of grey.
   // on: topic whose tile stands here instead of the town's own (null: own); flip: { to, a, va } while the tile turns over to another one.
   names.forEach((n) => { s.tile[n] = { y: 0, vy: 0, q: 0, vq: 0, grey: 0, on: null, flip: null }; });
-  const heightOf = (n, on) => (on ? swaps[on].top || plan.tiles[swaps[on].tile].top : plan.tiles[n].top);
+  const heightOf = (n, on) => (on ? swapOf(on).top || plan.tiles[swapOf(on).tile].top : plan.tiles[n].top);
   const topOf = (n) => { const { on, flip } = s.tile[n], h = heightOf(n, on); return flip ? h + (heightOf(n, flip.to) - h) * ease(flip.a, 0.9, 2.3) : h; };
   const goal = { yaw: 0 }, speed = {};
   // phase of the chosen tile: wait (the town turns) -> up -> drop -> down
@@ -462,22 +473,23 @@ export async function createTown(container, {
   let kicks = [];                                // pushes to tiles that come a little later: { at, n, vy, vq }
 
   // Files of the replacement tiles. They stay in memory packed; the unpacked picture lives only while it is used.
-  const files = {}, live = {}, own = (id) => !!plan.tiles[swaps[id].tile];
-  const fetchTile = (id) => files[id] || (files[id] = Promise.all([
-    get(`${base}${swaps[id].tile}.bin`, 'arrayBuffer'), get(`${base}${swaps[id].tile}.webp`, 'blob'),
-  ]).catch((e) => { delete files[id]; throw e; }));
+  const files = {}, live = {}, own = (tile) => !!plan.tiles[tile];
+  const fetchTile = (tile) => files[tile] || (files[tile] = Promise.all([
+    get(`${base}${tile}.bin`, 'arrayBuffer'), get(`${base}${tile}.webp`, 'blob'),
+  ]).catch((e) => { delete files[tile]; throw e; }));
   async function bring(id) {                     // chosen: into graphics memory as soon as possible
     if (live[id]) return;
-    if (own(id)) { scene.again(id, swaps[id].tile, swaps[id].cell); live[id] = 'ready'; return; }
+    const it = swapOf(id);
+    if (own(it.tile)) { scene.again(id, it.tile, it.cell); live[id] = 'ready'; return; }
     live[id] = 'loading';
     let url = '';
     try {
-      const [bin, blob] = await fetchTile(id);
+      const [bin, blob] = await fetchTile(it.tile);
       url = URL.createObjectURL(blob);
       const pic = await loadImage(url);
       await pic.decode();
       if (gone || !picked || picked.id !== id) { delete live[id]; return; }
-      scene.add(id, { bin, pic }, swaps[id].cell);
+      scene.add(id, { bin, pic }, it.cell, it.made);
       live[id] = 'ready';
       if (reducedMotion || !raf) go();
     } catch (e) {
@@ -487,13 +499,13 @@ export async function createTown(container, {
   }
   function release() {                           // whatever is neither seen nor wanted leaves graphics memory
     for (const id in live) {
-      if (live[id] === 'ready' && s.tile[swaps[id].cell].on !== id && s.tile[swaps[id].cell].flip?.to !== id && !(picked && picked.id === id)) { scene.remove(id); delete live[id]; }
+      if (live[id] === 'ready' && s.tile[swapOf(id).cell].on !== id && s.tile[swapOf(id).cell].flip?.to !== id && !(picked && picked.id === id)) { scene.remove(id); delete live[id]; }
     }
   }
   // Which tile should stand in cell n now.
   const wanted = (n) => {
     if (!picked || picked.name !== n || phase === 'wait') return picked && picked.name === n ? s.tile[n].on : null;
-    if (!swaps[picked.id]) return null;
+    if (!swapOf(picked.id)) return null;
     return live[picked.id] === 'ready' ? picked.id : s.tile[n].on;
   };
 
@@ -505,7 +517,7 @@ export async function createTown(container, {
       let hidden = 0;
       names.forEach((n) => {
         const [a, b] = spin(...plan.tiles[n].pos, yaw), before = (a + b - x - z) / plan.cell;
-        if (before > 0.5 && Math.abs(across(a - x, b - z)) < plan.cell) hidden += topOf(n) / before;
+        if (before > 0.5 && Math.abs(across(a - x, b - z)) < plan.cell) hidden += plan.tiles[n].top / before;   // whatever stands there now folds back
       });
       list.push({ yaw, front: Math.round((x + z) / plan.cell), hidden: Math.round(hidden), way: Math.abs(yaw - s.yaw) });
     }
@@ -684,7 +696,7 @@ export async function createTown(container, {
     phase = same ? 'up' : 'wait';
     riseAt = now + (turning ? 270 : 0);
     bubbleAt = now + (turning ? 430 : 160);
-    if (swaps[id]) bring(id);
+    if (swapOf(id)) bring(id);
     go();
     return settled();
   }
@@ -776,7 +788,7 @@ export async function createTown(container, {
 
   // Fetch the replacement tiles one at a time while nothing moves; a chosen one does not wait for its turn.
   const later = window.requestIdleCallback ? (f) => requestIdleCallback(f, { timeout: 2000 }) : (f) => setTimeout(f, 200);
-  const queue = Object.keys(swaps).filter((id) => !own(id));
+  const queue = [...new Set(Object.values(list).map((it) => it.tile))].filter((tile) => !own(tile));
   const next = async () => {
     if (gone || !queue.length) return;
     if (!raf) await fetchTile(queue.shift()).catch(() => {});

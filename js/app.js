@@ -1,11 +1,12 @@
 import { createLive, judge } from './api.js';
 import { createMotion } from './motion.js';
-import { loadContent } from './recorded.js';
+import { loadContent, recordedResult, spotOf } from './recorded.js';
 
 const MAX_CHARS = 100;
 const TOWN_WAIT_MS = 2500;  // the flow moves on even if the town is still loading or moving
 const TAP_LOCK_MS = 350;    // the second tap of a double tap must not hit the next screen's button
 const POINT_MS = 420;       // pole and bubble come while the town is still finishing its turn
+const OWN_MS = 500;
 const REPLY_MS = 750;       // time to see the answer land in the AI's words before the card comes
 const SOFT_CHARS = 12;      // letters after which about two thirds of the full blur are reached
 const DOUBLE_TAP_PX = 40;
@@ -35,8 +36,8 @@ let run = { id: 0 };
 let step = 'home';
 let lockUntil = 0;
 let homeNotice = '';
-let liveTopic = null;  // what the town shows for the sentence being typed
-let unclear = false;   // the judge has read that sentence and found no clear topic
+let liveSpot = null;   // what the town shows for the sentence being typed, see spotOf()
+let unclear = false;   // the judge has read that sentence and found nothing to show
 let begun = null;      // the starter tapped last
 
 /* ---------- screens ---------- */
@@ -53,6 +54,7 @@ const T = {
   starters: '하나를 골라 이어 써 보세요',
   keepWriting: '떠오르는 대로 이어 써 보세요',
   endings: '예시에서 골라도 돼요',
+  other: '이 중에는 없어요',
 };
 
 function button(label, onTap) {
@@ -70,12 +72,13 @@ const draw = {
     homeNotice = '';
   },
   wait() {
-    $('wait-title').textContent = run.topic ? `${topicOf(run).name} 이야기군요` : T.waiting;
+    $('wait-title').textContent = run.spot ? `${nameOf(run.spot)} 이야기군요` : T.waiting;
   },
   choose() {
     $('choose-title').textContent = run.failed ? T.chooseFailed : T.choose;
     $('candidates').replaceChildren(...run.candidates.map((id) =>
-      button(content.topics.get(id).name, (e) => pick('choose', e.currentTarget, (g) => { showTopic(id, true); motion.feed(g, $('wait-title')); }))));
+      button(content.topics.get(id).name, (e) => pick('choose', e.currentTarget, (g) => { showTopic(id, true); motion.feed(g, $('wait-title')); }))),
+    button(T.other, (e) => pick('choose', e.currentTarget, () => ownCard())));
     clearPick('choose');
   },
   question() {
@@ -87,8 +90,12 @@ const draw = {
     worry.textContent = topic.neighbor;
   },
   card() {
-    const topic = topicOf(run);
-    $('card-want').textContent = topic.name;
+    const own = !run.answer, [topic, place] = (run.spot || '').split('@');
+    $('card-want').textContent = own && topic && place ? `${nameOf('@' + place)} → ${nameOf(topic)}` : run.spot ? nameOf(run.spot) : '';
+    $('honest').hidden = !own;
+    $('card').classList.toggle('own', own);
+    $('card').classList.toggle('long', own && run.text.length > 45);
+    if (own) { $('card-line').textContent = run.text; return; }
     // The wish and its condition each begin on a line of their own.
     $('card-line').replaceChildren(...run.answer.card.split(/(?<=\.) (?=단,)/).flatMap((part, i) => {
       const s = document.createElement('span');
@@ -151,7 +158,14 @@ function sendPick(name) {
 }
 for (const name of ['choose', 'question']) barOf(name).addEventListener('click', (e) => { if (e.target.closest('.send') || !picks[name]) sendPick(name); });
 
+// The neighbour's opinion and its three answers are written in advance. They fit our own examples; to a visitor's own words
+// they would be a poor reply, so the page says that no AI talks here yet and keeps the words as they are.
+const talks = (text) => !!recordedResult(text, content);
 const topicOf = (r) => content.topics.get(r.topic);
+function nameOf(spot) {
+  const [topic, place] = spot.split('@');
+  return (topic ? content.topics.get(topic) : content.places.get(place)).name;
+}
 
 function show(next, focus = true) {
   step = next;
@@ -161,9 +175,9 @@ function show(next, focus = true) {
   const text = cleanText(field.value), said = !!homeNotice;
   if (next === 'home') {
     // Back at a sentence: the town goes on with what was understood last.
-    if (!text) liveTopic = null; else if (text === run.text) liveTopic = run.topic || null;
-    if (liveTopic) unclear = false;
-    if (!liveTopic) signs.point(null);   // before the start signs are laid out
+    if (!text) liveSpot = null; else if (text === run.text) liveSpot = run.spot || null;
+    if (liveSpot) unclear = false;
+    if (!liveSpot) signs.point(null);   // before the start signs are laid out
   }
   draw[next]();
   views.forEach((v) => { v.hidden = v.dataset.view !== next; });
@@ -171,13 +185,13 @@ function show(next, focus = true) {
   panel.scrollTop = 0;
   if (focus) (next === 'home' ? homeTitle : views.find((v) => !v.hidden).querySelector('.title')).focus({ preventScroll: true });
   if (next === 'home') soften(field.value); else if (next === 'question') town.typed(1);
-  if (next === 'card') town.play('bloom');
+  if (next === 'card') { if (run.spot) town.play('bloom'); else town.typed(0); }   // no place: the whole town comes into focus
   let shown = null;                               // waiting without a topic: the town stays as it is until the answer
   if (next === 'home') {
-    $('heard').textContent = liveTopic ? content.topics.get(liveTopic).name : '';
-    shown = town.show(liveTopic, true);
-    if (text && !liveTopic && !said && content && !live.resultFor(text)) live.update(text);
-  } else if (next !== 'wait' || run.topic) shown = town.show(next === 'choose' ? null : run.topic);
+    $('heard').textContent = liveSpot ? nameOf(liveSpot) : '';
+    shown = town.show(liveSpot, true);
+    if (text && !liveSpot && !said && content && !live.resultFor(text)) live.update(text);
+  } else if (next !== 'wait' || run.spot) shown = town.show(next === 'choose' ? null : run.spot || null);
   signs.side();
   signs.arrange();
   return shown;
@@ -197,7 +211,7 @@ function goHome({ keepText = true, message = '' } = {}) {
   if (!keepText) {
     field.value = '';
     $('send').classList.remove('ready');
-    liveTopic = null;
+    liveSpot = null;
     unclear = false;
     live.restart();
     run = { id: Date.now() };                     // the browser's forward button must not bring this visit back
@@ -210,12 +224,12 @@ function goHome({ keepText = true, message = '' } = {}) {
 addEventListener('popstate', (e) => {
   const s = e.state;
   if (run.abort) run.abort.abort();
-  const known = s && s.run === run.id && s.step !== 'wait' && s.step in draw && (s.step !== 'card' || run.answer);
+  const known = s && s.run === run.id && s.step !== 'wait' && s.step in draw && (s.step !== 'card' || run.answer || run.own);
   if (known && s.step !== 'home') {
     const from = step;
     show(s.step);
     // Coming from the card or from writing, the tile is up or the colours are back: put it down once more.
-    if (s.step === 'question' && from !== 'question') town.show(run.topic, true, 'land');
+    if (s.step === 'question' && from !== 'question') town.show(run.spot, true, 'land');
     return;
   }
   show('home');
@@ -247,12 +261,15 @@ async function submit(raw) {
   let result = live.resultFor(text);
   const mine = run = { id: Date.now(), text, abort: new AbortController() };
   history.replaceState({ step: 'home', run: run.id, depth: 0 }, '');
-  if (result && result.status === 'match' && town.shows(result.topic)) {
+  if (result && result.status === 'match' && !talks(text)) { run.place = result.place; ownCard(false, result.topic); return; }
+  if (result && result.status === 'match' && town.shows(spotOf(result.topic, result.place))) {
     run.topic = result.topic;
+    run.spot = spotOf(result.topic, result.place);
     town.play('land');
     go('question');
     return;
   }
+  if (result && result.status === 'unsure' && !result.candidates.length) { run.place = result.place; ownCard(false); return; }
   go('wait');
   if (!result) {
     try { result = await judge(text, content, mine.abort.signal); } catch { return; }
@@ -260,16 +277,35 @@ async function submit(raw) {
   if (run !== mine || step !== 'wait') return;
   if (!result.failed) live.remember(text, result);
 
+  run.place = result.place;
   if (result.status === 'match') return showTopic(result.topic, false);
   if (result.status === 'not_demand') return goHome({ message: T.notDemand });
+  if (!result.candidates.length) return ownCard();
   run.candidates = result.candidates;
   run.failed = result.failed;
   go('choose', { replace: true });
 }
 
+// The visitor's own sentence goes onto the card. What it changes in the town comes up first.
+async function ownCard(replace = true, topic = null) {
+  const mine = run, from = step;
+  run.own = true;
+  run.topic = topic;
+  run.spot = spotOf(topic, run.place);
+  if (run.spot && !town.shows(run.spot)) {
+    await town.show(run.spot);
+    await wait(OWN_MS);                          // time to see the place before the card
+    if (run !== mine || step !== from) return;
+  }
+  signs.putAway();
+  go('card', { replace });
+}
+
 async function showTopic(id, fromChoice) {
   const mine = run;
+  if (!talks(run.text)) return ownCard(!fromChoice, id);
   run.topic = id;
+  run.spot = spotOf(id, run.place);
   await go('wait', { replace: !fromChoice });
   if (run !== mine || step !== 'wait') return;
   town.play('land');
@@ -287,7 +323,7 @@ const town = (() => {
 
   async function sync() {
     const id = wanted;
-    const label = id ? content.topics.get(id).name : '';
+    const label = id ? nameOf(id) : '';
     stage.setAttribute('aria-label', id ? `동네 모형, ${label}` : '동네 모형');
     await ready;
     if (id !== wanted || (id === shown && !again)) return;
@@ -358,7 +394,7 @@ const signs = (() => {
     timer = setTimeout(() => {
       if (town.failed) return;
       topic = id;
-      bubble.firstElementChild.textContent = content.topics.get(id).name;
+      bubble.firstElementChild.textContent = nameOf(id);
       paint();
     }, reducedMotion ? 0 : POINT_MS);
   }
@@ -513,9 +549,9 @@ function react(id, state) {
   else unclear = state === 'unsure';
   if (unclear && state === 'unsure') motion.bounce(townBox, 'translateY(2px)');       // heard, but not clear yet
   notice.textContent = quietNotice();
-  if (id === undefined || id === liveTopic) return;
-  liveTopic = id;
-  $('heard').textContent = id ? content.topics.get(id).name : '';
+  if (id === undefined || id === liveSpot) return;
+  liveSpot = id;
+  $('heard').textContent = id ? nameOf(id) : '';
   town.show(id);
 }
 

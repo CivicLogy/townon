@@ -1,4 +1,4 @@
-import { localGuess, recordedResult } from './recorded.js';
+import { localGuess, recordedResult, spotOf } from './recorded.js';
 
 // Address of the judge server, e.g. 'https://example.com'. Empty = recorded/local mode.
 export const SERVER_BASE = '';
@@ -33,13 +33,13 @@ async function ask(text, content, final, signal) {
 
 function check(r, text, content) {
   if (!r) throw new Error('bad judge response');
-  const status = STATUSES.includes(r.status) ? r.status : 'unsure';   // a status this page does not know: the visitor picks
+  let status = STATUSES.includes(r.status) ? r.status : 'unsure';   // a status this page does not know: the visitor picks
+  // Someone who went on with one of our starters did answer us ("주말에 시간이 비면 영화 보러 가고 싶어요"): never send them back.
+  if (status === 'not_demand' && content.starters.some((x) => text.startsWith(x.text))) status = 'unsure';
   if (status === 'match' && !content.topics.has(r.topic)) throw new Error('unknown topic');
   const candidates = (Array.isArray(r.candidates) ? r.candidates : [])
     .filter((id, i, all) => content.topics.has(id) && all.indexOf(id) === i).slice(0, 3);
-  // The visitor must always have something to pick.
-  if (status === 'unsure' && !candidates.length) candidates.push(...localGuess(text, content).candidates);
-  return { status, topic: r.topic, candidates };
+  return { status, topic: status === 'match' ? r.topic : null, place: content.places.has(r.place) ? r.place : null, candidates };
 }
 
 // The answer after the visitor confirms. Always resolves; rejects only when `signal` is aborted.
@@ -56,9 +56,10 @@ export async function judge(text, content, signal) {
   return { ...(recordedResult(text, content) || localGuess(text, content)), failed };
 }
 
-// Answers while the visitor types: onAnswer(id, 'match'), onAnswer(null, 'unsure') for a sentence without a clear topic,
-// onAnswer(null | undefined, 'closed') when no more can be asked before the visitor confirms (undefined: the last topic still holds).
+// Answers while the visitor types: onAnswer(spot, 'match') with a spot of spotOf(), onAnswer(null, 'unsure') for a sentence that shows nothing,
+// onAnswer(null | undefined, 'closed') when no more can be asked before the visitor confirms (undefined: the last spot still holds).
 export function createLive(content, onAnswer) {
+  if (SERVER_BASE) fetch(SERVER_BASE.replace(/\/$/, '') + '/health').catch(() => {});   // wakes a sleeping server before the first sentence
   let timer = 0, calls = 0, slow = 0, off = false, pending = null;
   let current = '', asked = '', matched = '';    // matched: text of the last clear match
   const answers = new Map();                     // text -> result, for this sentence
@@ -90,9 +91,9 @@ export function createLive(content, onAnswer) {
 
   function settle(text, result) {
     answers.set(text, result);
-    const match = result.status === 'match';
-    matched = match ? text : '';
-    onAnswer(match ? result.topic : null, match ? 'match' : 'unsure');
+    const spot = result.status === 'not_demand' ? null : spotOf(result.topic, result.place);
+    matched = spot ? text : '';
+    onAnswer(spot, spot ? 'match' : 'unsure');
   }
 
   async function send() {

@@ -80,34 +80,36 @@
    "text": "동네에서 하나만 먼저 고친다면",
    "endings": [
     {
+     "text": "빈 공장을 도서관으로 바꿀래요",
+     "result": {
+      "status": "match",
+      "topic": "library",
+      "place": "factory",
+      "candidates": [
+       "library"
+      ],
+      "confidence": null
+     }
+    },
+    {
+     "text": "아파트 앞에 놀이터를 만들래요",
+     "result": {
+      "status": "match",
+      "topic": "playground",
+      "place": "apartment",
+      "candidates": [
+       "playground"
+      ],
+      "confidence": null
+     }
+    },
+    {
      "text": "차 댈 데 없는 골목이요",
      "result": {
       "status": "match",
       "topic": "parking",
       "candidates": [
        "parking"
-      ],
-      "confidence": null
-     }
-    },
-    {
-     "text": "밤에 깜깜한 귀갓길이요",
-     "result": {
-      "status": "match",
-      "topic": "streetlight",
-      "candidates": [
-       "streetlight"
-      ],
-      "confidence": null
-     }
-    },
-    {
-     "text": "신호 짧은 횡단보도요",
-     "result": {
-      "status": "match",
-      "topic": "crosswalk",
-      "candidates": [
-       "crosswalk"
       ],
       "confidence": null
      }
