@@ -15,7 +15,7 @@
 <div class="app" id="app" data-step="home">
   <header class="top">
     <p class="wordmark" lang="en">TOWN:ON</p>
-    <p class="badge">개발 중인 화면 예시</p>
+    <p class="badge">개발 중인 화면</p>
   </header>
 
   <div class="town" id="town"></div>
@@ -25,14 +25,14 @@
   <div class="pole" id="pole" aria-hidden="true" hidden><i></i></div>
   <div class="bubble" id="bubble" aria-hidden="true" hidden><p></p></div>
   <!-- Another person in the town, speaking from a house of their own. -->
-  <div class="neighbor" id="neighbor" role="note" hidden><div class="says"><small>이런 이웃도 있어요 (예시)</small><p id="worry" aria-live="polite"></p></div></div>
+  <div class="neighbor" id="neighbor" role="note" hidden><div class="says"><small>다른 이웃 (예시)</small><p id="worry" aria-live="polite"></p></div></div>
 
   <p class="sr-only" id="heard" role="status"></p>
 
   <main>
   <!-- Not in the panel: it scrolls, and Safari may cut off what stands outside a scrolling box. -->
   <section class="starts" id="starts" data-mode="starters">
-    <h1 class="title title-home" id="home-title" tabindex="-1">하나를 골라 내 말로 이어 써 보세요</h1>
+    <h1 class="title title-home" id="home-title" tabindex="-1">하나를 골라 이어 써 보세요</h1>
     <ul class="chips" id="chips" aria-labelledby="home-title"></ul>
   </section>
   <div class="panel" id="panel">
@@ -50,8 +50,9 @@
     </section>
 
     <section class="step" data-view="wait" hidden>
-      <h2 class="title" tabindex="-1" id="wait-title">어느 주제인지 살펴보고 있어요</h2>
+      <h2 class="title" tabindex="-1" id="wait-title">이야기를 살펴보고 있어요</h2>
       <blockquote class="said" data-said></blockquote>
+      <div class="ask pick" aria-hidden="true"><p class="typed"></p><span class="btn btn-main send"><span><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg></span></span></div>
     </section>
 
     <section class="step" data-view="choose" hidden>
@@ -59,22 +60,28 @@
       <blockquote class="said" data-said></blockquote>
       <div class="choices" id="candidates"></div>
       <button class="btn btn-quiet" type="button" data-act="rewrite">다시 쓰기</button>
+      <div class="ask pick" data-pick="choose">
+        <p class="typed" aria-live="polite" data-empty="위에서 하나 골라 보세요"></p>
+        <button class="btn btn-main send" type="button" aria-label="보내기"><span><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg></span></button>
+      </div>
     </section>
 
     <section class="step" data-view="question" hidden>
       <h2 class="title" tabindex="-1" id="question" aria-describedby="worry">어떻게 하면 둘 다 괜찮을까요?</h2>
       <div class="choices" id="answers"></div>
       <button class="btn btn-quiet" type="button" data-act="rewrite">다시 쓰기</button>
+      <div class="ask pick" data-pick="question">
+        <p class="typed" aria-live="polite" data-empty="위에서 하나 골라 보세요"></p>
+        <button class="btn btn-main send" type="button" aria-label="보내기"><span><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg></span></button>
+      </div>
     </section>
 
     <section class="step" data-view="card" hidden>
       <h2 class="title" tabindex="-1">이렇게 정리했어요</h2>
       <dl class="card" id="card">
         <div class="wish"><dt class="sr-only">바라는 점과 조건</dt><dd class="sr-only" id="card-want"></dd><dd id="card-line"></dd></div>
-        <div class="row"><dt>이웃의 걱정 (예시)</dt><dd id="card-worry"></dd></div>
-        <div class="row"><dt>남긴 말</dt><dd id="card-said"></dd></div>
       </dl>
-      <button class="btn btn-main" type="button" data-act="restart">처음부터 다시</button>
+      <button class="btn btn-main" type="button" data-act="restart">다시 해 보기</button>
     </section>
   </div>
   </main>

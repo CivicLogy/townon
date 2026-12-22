@@ -4,7 +4,7 @@
 const BACKUP_TOPICS = [
   { id: 'streetlight', name: '골목 가로등' },
   { id: 'crosswalk', name: '안전한 횡단보도' },
-  { id: 'bench', name: '쉴 수 있는 의자' },
+  { id: 'bench', name: '쉬어 갈 의자' },
   { id: 'trash', name: '쓰레기통' },
   { id: 'park', name: '공원과 나무' },
   { id: 'parking', name: '주차 공간' },
@@ -12,13 +12,13 @@ const BACKUP_TOPICS = [
   { id: 'playground', name: '놀이터' },
   { id: 'library', name: '도서관' },
   { id: 'sports', name: '운동할 곳' },
-  { id: 'market', name: '가게와 시장' },
+  { id: 'market', name: '동네 시장' },
   { id: 'seaside', name: '바닷가 산책길' },
 ];
 const BACKUP_STARTERS = [
-  ['주말에 시간이 비면', '나무 사이를 걷고 싶어요', 'park'],
+  ['주말에 시간이 비면', '공원에서 산책하고 싶어요', 'park'],
   ['우리 동네에 없는 건', '바다 보며 걷는 길이에요', 'seaside'],
-  ['동네에서 하나만 먼저 고친다면', '밤에 깜깜한 골목길이요', 'streetlight'],
+  ['동네에서 하나만 먼저 고친다면', '밤에 깜깜한 귀갓길이요', 'streetlight'],
 ].map(([text, ending, topic]) => ({
   text, endings: [{ text: ending, result: { status: 'match', topic, candidates: [topic] } }],
 }));

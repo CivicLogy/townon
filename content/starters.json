@@ -4,7 +4,7 @@
    "text": "주말에 시간이 비면",
    "endings": [
     {
-     "text": "나무 사이를 걷고 싶어요",
+     "text": "공원에서 산책하고 싶어요",
      "result": {
       "status": "match",
       "topic": "park",
@@ -91,7 +91,7 @@
      }
     },
     {
-     "text": "밤에 깜깜한 골목길이요",
+     "text": "밤에 깜깜한 귀갓길이요",
      "result": {
       "status": "match",
       "topic": "streetlight",
@@ -102,7 +102,7 @@
      }
     },
     {
-     "text": "신호 짧은 건널목이요",
+     "text": "신호 짧은 횡단보도요",
      "result": {
       "status": "match",
       "topic": "crosswalk",

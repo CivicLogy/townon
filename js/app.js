@@ -6,9 +6,9 @@ const MAX_CHARS = 100;
 const TOWN_WAIT_MS = 2500;  // the flow moves on even if the town is still loading or moving
 const TAP_LOCK_MS = 350;    // the second tap of a double tap must not hit the next screen's button
 const POINT_MS = 420;       // pole and bubble come while the town is still finishing its turn
-const LONG_TEXT = 48;       // from here the sentence is set smaller on the card
 const NEIGHBOR_MS = 450;    // the neighbour speaks up after the tile has landed; the question follows (app.css)
 const REPLY_MS = 950;       // time to see the answer land in the neighbour's bubble before the card comes
+const SEND_MS = 900;        // time to read the chosen words in the chat field before they are sent
 const HOUSES = ['home', 'villa', 'apartment'];   // tiles where a neighbour can live
 const STEP_BACK = 0.6;      // size of the topic's bubble while the neighbour speaks; --step-back in app.css
 const DOUBLE_TAP_PX = 40;
@@ -46,17 +46,17 @@ let begun = null;      // the starter tapped last
 
 // Wording follows content/ui_text.json.
 const T = {
-  choose: '어떤 주제에 가장 가까운지 골라 주세요',
-  chooseFailed: '잠시 연결이 안 되니 아래에서 주제를 골라 주세요',
-  waiting: '어느 주제인지 살펴보고 있어요',
-  notDemand: '동네에 있었으면 하는 점을 편하게 다시 써 보세요',
-  empty: '뒤에 올 말을 써 주세요',
-  nothing: '동네 이야기를 써 보세요',
+  choose: '가장 가까운 것을 골라 주세요',
+  chooseFailed: '연결이 안 돼요. 직접 골라 주세요',
+  waiting: '이야기를 살펴보고 있어요',
+  notDemand: '동네에 바라는 점을 다시 써 주세요',
+  empty: '이어서 써 주세요',
+  nothing: '이야기를 먼저 써 주세요',
   full: '100자까지 쓸 수 있어요',
-  starters: '하나를 골라 내 말로 이어 써 보세요',
+  starters: '하나를 골라 이어 써 보세요',
   keepWriting: '떠오르는 대로 이어 써 보세요',
-  endings: '뒤에 올 말을 골라 보세요',
-  otherStarter: '다른 말로 시작하기',
+  endings: '예시에서 골라도 돼요',
+  otherStarter: '문장 바꾸기',
 };
 
 function button(label, onTap) {
@@ -74,18 +74,20 @@ const draw = {
     homeNotice = '';
   },
   wait() {
-    $('wait-title').textContent = run.topic ? `${topicOf(run).name} 이야기로 이해했어요` : T.waiting;
+    $('wait-title').textContent = run.topic ? `${topicOf(run).name} 이야기군요` : T.waiting;
   },
   choose() {
     $('choose-title').textContent = run.failed ? T.chooseFailed : T.choose;
     $('candidates').replaceChildren(...run.candidates.map((id) =>
-      button(content.topics.get(id).name, (e) => { const g = letGo(e.currentTarget, $('candidates')); showTopic(id, true); motion.fly(g, $('wait-title')); })));
+      button(content.topics.get(id).name, (e) => pick('choose', e.currentTarget, (g) => { showTopic(id, true); motion.fly(g, $('wait-title')); }))));
+    clearPick('choose');
   },
   question() {
     const topic = topicOf(run);
     run.answer = null;
     panel.classList.remove('answered');
-    $('answers').replaceChildren(...topic.answers.map((a) => button(a.text, (e) => answer(a, e.currentTarget))));
+    $('answers').replaceChildren(...topic.answers.map((a) => button(a.text, (e) => pick('question', e.currentTarget, (g) => answer(a, g)))));
+    clearPick('question');
     signs.neighbor(topic.neighbor);
   },
   card() {
@@ -97,16 +99,13 @@ const draw = {
       s.textContent = part;
       return i ? [' ', s] : [s];
     }));
-    $('card-worry').textContent = topic.neighbor;
-    $('card-said').textContent = run.text;
-    $('card').classList.toggle('long', run.text.length > LONG_TEXT);
   },
 };
 
 // The chosen answer flies to the neighbour, who takes it in without a word (nothing here can judge or answer it); then the card comes.
-function answer(chosen, board) {
+function answer(chosen, g) {
   if (run.answer) return;
-  const mine = run, g = letGo(board, $('answers'));
+  const mine = run;
   run.answer = chosen;
   panel.classList.add('answered');
   signs.hear();
@@ -118,11 +117,50 @@ function answer(chosen, board) {
   }, REPLY_MS);
 }
 
-// The chosen board comes off its pole, the others fall. Returns the copy of the chosen one, ready to fly.
-function letGo(chosen, list) {
-  motion.fall([...list.querySelectorAll('.btn')].filter((b) => b !== chosen));
-  return motion.ghost(chosen);
+/* The chat field stays on screen where nothing has to be written: a numbered board fills it in, and after SEND_MS it is sent by itself. */
+
+const picks = {};      // step -> what sending does; empty until a board was tapped
+const barOf = (name) => panel.querySelector(`[data-pick=${name}]`);
+const listOf = (name) => $(name === 'choose' ? 'candidates' : 'answers');
+
+function setPick(name, text) {
+  const typed = barOf(name).firstElementChild;
+  typed.classList.remove('two');
+  typed.textContent = text;
+  typed.classList.toggle('two', typed.scrollWidth > typed.clientWidth);
 }
+
+function clearPick(name) {
+  picks[name] = null;
+  setPick(name, '');
+  barOf(name).lastElementChild.classList.remove('ready');
+}
+
+function pick(name, board, send) {
+  if (picks[name] || (name === 'question' && run.answer)) return;
+  const bar = barOf(name), mine = run;
+  picks[name] = send;
+  if (name === 'question') signs.hear();
+  listOf(name).querySelectorAll('.btn').forEach((b) => b.classList.toggle('picked', b === board));
+  setPick(name, board.textContent);
+  bar.lastElementChild.classList.add('ready');
+  motion.fly(motion.ghost(board), bar.firstElementChild, () => motion.bounce(bar, 'scale(1.03, .94)'));
+  setTimeout(() => {
+    if (picks[name] !== send || run !== mine || step !== name) return;   // sent by hand, or gone back meanwhile
+    motion.bounce(bar.lastElementChild.firstElementChild, 'scale(1.3)');
+    sendPick(name);
+  }, SEND_MS);
+}
+
+function sendPick(name) {
+  const send = picks[name], boards = [...listOf(name).querySelectorAll('.btn')];
+  if (!send) { boards.forEach((b) => motion.bounce(b, 'scale(1.05, .95)')); return; }
+  const g = motion.ghost(barOf(name).firstElementChild);
+  motion.fall(boards);
+  clearPick(name);
+  send(g);
+}
+for (const name of ['choose', 'question']) barOf(name).addEventListener('click', (e) => { if (e.target.closest('.send') || !picks[name]) sendPick(name); });
 
 const topicOf = (r) => content.topics.get(r.topic);
 
@@ -215,7 +253,6 @@ async function submit(raw) {
     return;
   }
   field.blur();
-  motion.fold([$('ask')]);
   live.cancel();
   let result = live.resultFor(text);
   const mine = run = { id: Date.now(), text, abort: new AbortController() };
@@ -650,7 +687,7 @@ app.addEventListener('click', (e) => {
 panel.addEventListener('click', (e) => {
   const act = e.target.closest('[data-act]');
   if (!act) return;
-  motion.fold([...act.closest('.step').querySelectorAll('.title, .said, .btn, .card')]);
+  motion.fold([...act.closest('.step').querySelectorAll('.title, .said, .btn:not(.send), .card')]);
   goHome({ keepText: act.dataset.act === 'rewrite' });
 });
 
