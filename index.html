@@ -14,7 +14,7 @@
 <body>
 <div class="app" id="app" data-step="home">
   <header class="top">
-    <p class="wordmark" lang="en">TOWN:ON</p>
+    <p class="wordmark"><button type="button" id="logo" lang="en" aria-label="TOWN:ON, 처음 화면으로">TOWN:ON</button></p>
     <p class="badge">개발 중인 화면</p>
   </header>
 
@@ -24,16 +24,18 @@
   </div>
   <div class="pole" id="pole" aria-hidden="true" hidden><i></i></div>
   <div class="bubble" id="bubble" aria-hidden="true" hidden><p></p></div>
-  <!-- Another person in the town, speaking from a house of their own. -->
-  <div class="neighbor" id="neighbor" role="note" hidden><div class="says"><small>다른 이웃 (예시)</small><p id="worry" aria-live="polite"></p></div></div>
 
   <p class="sr-only" id="heard" role="status"></p>
 
   <main>
   <!-- Not in the panel: it scrolls, and Safari may cut off what stands outside a scrolling box. -->
   <section class="starts" id="starts" data-mode="starters">
-    <h1 class="title title-home" id="home-title" tabindex="-1">하나를 골라 이어 써 보세요</h1>
+    <div class="head">
+      <button class="btn back" id="other" type="button" aria-label="문장 바꾸기"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5M12 5l-7 7 7 7"/></svg></button>
+      <h1 class="title title-home" id="home-title" tabindex="-1">하나를 골라 이어 써 보세요</h1>
+    </div>
     <ul class="chips" id="chips" aria-labelledby="home-title"></ul>
+    <label class="or" for="text">또는 채팅창에 입력하기</label>
   </section>
   <div class="panel" id="panel">
     <section class="step" data-view="home">
@@ -67,7 +69,8 @@
     </section>
 
     <section class="step" data-view="question" hidden>
-      <h2 class="title" tabindex="-1" id="question" aria-describedby="worry">어떻게 하면 둘 다 괜찮을까요?</h2>
+      <!-- The AI passes on what another person in the town thinks, then asks. -->
+      <h2 class="title tells" tabindex="-1" id="question"><small><b lang="en">AI</b>이런 이웃 의견도 있어요 (예시)</small> <q id="worry"></q> <span id="then">이럴 땐 어떤 방법이 좋을까요?</span></h2>
       <div class="choices" id="answers"></div>
       <button class="btn btn-quiet" type="button" data-act="rewrite">다시 쓰기</button>
       <div class="ask pick" data-pick="question">

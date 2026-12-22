@@ -6,11 +6,8 @@ const MAX_CHARS = 100;
 const TOWN_WAIT_MS = 2500;  // the flow moves on even if the town is still loading or moving
 const TAP_LOCK_MS = 350;    // the second tap of a double tap must not hit the next screen's button
 const POINT_MS = 420;       // pole and bubble come while the town is still finishing its turn
-const NEIGHBOR_MS = 450;    // the neighbour speaks up after the tile has landed; the question follows (app.css)
-const REPLY_MS = 950;       // time to see the answer land in the neighbour's bubble before the card comes
-const SEND_MS = 900;        // time to read the chosen words in the chat field before they are sent
-const HOUSES = ['home', 'villa', 'apartment'];   // tiles where a neighbour can live
-const STEP_BACK = 0.6;      // size of the topic's bubble while the neighbour speaks; --step-back in app.css
+const REPLY_MS = 750;       // time to see the answer land in the AI's words before the card comes
+const SOFT_CHARS = 12;      // letters after which about two thirds of the full blur are reached
 const DOUBLE_TAP_PX = 40;
 // Start screen: the tile each starter's pole stands on, and the row of its sign: 0 above the town, 1 and 2 below it.
 // x, y: the same places as shares of the stage, for when there is no town.
@@ -23,7 +20,7 @@ const PLACES = [
 const $ = (id) => document.getElementById(id);
 const app = $('app'), panel = $('panel'), stage = $('stage'), townBox = $('town');
 const field = $('text'), hint = $('hint'), starts = $('starts'), notice = $('notice'), flatBubble = $('flat-bubble');
-const pole = $('pole'), bubble = $('bubble'), neighbor = $('neighbor'), worry = $('worry'), homeTitle = $('home-title');
+const pole = $('pole'), bubble = $('bubble'), tells = $('question'), worry = $('worry'), homeTitle = $('home-title');
 const views = [...document.querySelectorAll('[data-view]')];
 const assetBase = new URL('../assets/', import.meta.url).href;
 const contentBase = new URL('../content/', import.meta.url).href;
@@ -56,7 +53,6 @@ const T = {
   starters: '하나를 골라 이어 써 보세요',
   keepWriting: '떠오르는 대로 이어 써 보세요',
   endings: '예시에서 골라도 돼요',
-  otherStarter: '문장 바꾸기',
 };
 
 function button(label, onTap) {
@@ -79,7 +75,7 @@ const draw = {
   choose() {
     $('choose-title').textContent = run.failed ? T.chooseFailed : T.choose;
     $('candidates').replaceChildren(...run.candidates.map((id) =>
-      button(content.topics.get(id).name, (e) => pick('choose', e.currentTarget, (g) => { showTopic(id, true); motion.fly(g, $('wait-title')); }))));
+      button(content.topics.get(id).name, (e) => pick('choose', e.currentTarget, (g) => { showTopic(id, true); motion.feed(g, $('wait-title')); }))));
     clearPick('choose');
   },
   question() {
@@ -88,7 +84,7 @@ const draw = {
     panel.classList.remove('answered');
     $('answers').replaceChildren(...topic.answers.map((a) => button(a.text, (e) => pick('question', e.currentTarget, (g) => answer(a, g)))));
     clearPick('question');
-    signs.neighbor(topic.neighbor);
+    worry.textContent = topic.neighbor;
   },
   card() {
     const topic = topicOf(run);
@@ -102,14 +98,13 @@ const draw = {
   },
 };
 
-// The chosen answer flies to the neighbour, who takes it in without a word (nothing here can judge or answer it); then the card comes.
+// The chosen answer flies into the AI's words, which take it in without a reply (nothing here can judge or answer it); then the card comes.
 function answer(chosen, g) {
   if (run.answer) return;
   const mine = run;
   run.answer = chosen;
   panel.classList.add('answered');
-  signs.hear();
-  motion.feed(g, neighbor.firstElementChild, () => signs.take());
+  motion.feed(g, tells, () => motion.bounce(tells, 'translateY(-6px) scale(1.04, .9)'));
   setTimeout(() => {
     if (run !== mine || step !== 'question' || run.answer !== chosen) return;   // gone back meanwhile
     signs.putAway();
@@ -117,7 +112,7 @@ function answer(chosen, g) {
   }, REPLY_MS);
 }
 
-/* The chat field stays on screen where nothing has to be written: a numbered board fills it in, and after SEND_MS it is sent by itself. */
+/* The chat field stays on screen where nothing has to be written: a numbered board is typed into it, another one can still be picked, and only the send button sends. */
 
 const picks = {};      // step -> what sending does; empty until a board was tapped
 const barOf = (name) => panel.querySelector(`[data-pick=${name}]`);
@@ -137,24 +132,20 @@ function clearPick(name) {
 }
 
 function pick(name, board, send) {
-  if (picks[name] || (name === 'question' && run.answer)) return;
-  const bar = barOf(name), mine = run;
+  if (board.classList.contains('picked') || (name === 'question' && run.answer)) return;
+  const bar = barOf(name), typed = bar.firstElementChild, before = typed.textContent;
   picks[name] = send;
-  if (name === 'question') signs.hear();
   listOf(name).querySelectorAll('.btn').forEach((b) => b.classList.toggle('picked', b === board));
   setPick(name, board.textContent);
   bar.lastElementChild.classList.add('ready');
-  motion.fly(motion.ghost(board), bar.firstElementChild, () => motion.bounce(bar, 'scale(1.03, .94)'));
-  setTimeout(() => {
-    if (picks[name] !== send || run !== mine || step !== name) return;   // sent by hand, or gone back meanwhile
-    motion.bounce(bar.lastElementChild.firstElementChild, 'scale(1.3)');
-    sendPick(name);
-  }, SEND_MS);
+  motion.slip(board, bar, () => motion.bounce(bar, 'scale(1.02, .95)'));
+  motion.type(typed, before, board.textContent, () => motion.bounce(bar.lastElementChild.firstElementChild, 'scale(1.3)'));
 }
 
 function sendPick(name) {
   const send = picks[name], boards = [...listOf(name).querySelectorAll('.btn')];
   if (!send) { boards.forEach((b) => motion.bounce(b, 'scale(1.05, .95)')); return; }
+  motion.typed(barOf(name).firstElementChild);
   const g = motion.ghost(barOf(name).firstElementChild);
   motion.fall(boards);
   clearPick(name);
@@ -176,12 +167,12 @@ function show(next, focus = true) {
     if (liveTopic) unclear = false;
     if (!liveTopic) signs.point(null);   // before the start signs are laid out
   }
-  if (next !== 'question') signs.neighbor(null);
   draw[next]();
   views.forEach((v) => { v.hidden = v.dataset.view !== next; });
   syncStarts();
   panel.scrollTop = 0;
   if (focus) (next === 'home' ? homeTitle : views.find((v) => !v.hidden).querySelector('.title')).focus({ preventScroll: true });
+  if (next === 'home') soften(field.value); else if (next === 'question') town.typed(1);
   if (next === 'card') town.play('bloom');
   let shown = null;                               // waiting without a topic: the town stays as it is until the answer
   if (next === 'home') {
@@ -253,6 +244,7 @@ async function submit(raw) {
     return;
   }
   field.blur();
+  motion.typed(field);
   live.cancel();
   let result = live.resultFor(text);
   const mine = run = { id: Date.now(), text, abort: new AbortController() };
@@ -289,10 +281,10 @@ async function showTopic(id, fromChoice) {
 /* ---------- town ---------- */
 
 const town = (() => {
-  let api = null, failed = false, wanted = null, shown = null, again = false, after = '';  // topic ids, null = home view
+  let level = 0, api = null, failed = false, wanted = null, shown = null, again = false, after = '';  // topic ids, null = home view
   const ready = import('./town.js')
     .then((m) => m.createTown(townBox, { assetBase, reducedMotion, bubble: false, onFrame: () => signs.paint() }))
-    .then((t) => { api = t; signs.refit(); })
+    .then((t) => { api = t; api.typed(level); signs.refit(); })
     .catch((e) => { console.warn('town unavailable', e); failed = true; signs.arrange(); });
 
   async function sync() {
@@ -318,7 +310,8 @@ const town = (() => {
   return {
     shows: (id) => id === shown,
     get failed() { return failed; },
-    // Extra moves of the town (tap, land, bloom); with reduced motion it only fades.
+    // Extra moves of the town (land, bloom); with reduced motion it only fades.
+    typed(k) { level = k; if (api) api.typed(k); },
     play(move) { if (api && api[move]) api[move](); },
     anchor: (id, at) => (api ? api.anchor(id, at) : null),
     anchorTile: (name, at) => (api ? api.anchorTile(name, at) : null),
@@ -340,7 +333,6 @@ const signs = (() => {
   const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
   let topic = null, timer = 0, pad = '0,0', size = { w: 0, h: 0 };
   let planted = false;
-  let house = null, speaks = 0, front = null;     // the neighbour's tile, the timer until they speak, the topic's bubble as seen
 
   // Middle of the topic's tile on the ground, its front corner and the top of what stands there, in px inside .app.
   const tileOf = (id) => measure((at) => town.anchor(id, at));
@@ -388,7 +380,6 @@ const signs = (() => {
       above += homeTitle.offsetHeight + 8 + tall[0];
       below += tall[1] + tall[2];
     }
-    if (!neighbor.hidden && !town.failed) above += neighbor.offsetHeight + (stage.clientHeight < 300 ? -14 : 12);   // the town makes room for the neighbour's words; on a small phone they lie over its far edge
     const next = `${above},${below}`;
     if (next !== pad) {
       pad = next;
@@ -400,9 +391,7 @@ const signs = (() => {
   function paint() {
     if (!content) return;
     if (planted) plant();
-    front = null;
     if (topic) hang();
-    if (!neighbor.hidden && !speaks) speak();
   }
 
   function plant() {
@@ -451,59 +440,10 @@ const signs = (() => {
     if (fresh || size.key !== topic + app.className) size = { w: bubble.offsetWidth, h: bubble.offsetHeight, key: topic + app.className };
     const left = clamp(x - size.w / 2, 10, Math.max(10, w - size.w - 10));
     bubble.style.setProperty('--tail', clamp(x - left, 28, size.w - 28) + 'px');
-    // While the neighbour speaks, the topic's bubble is smaller and shrinks towards the tip of its tail.
-    const k = neighbor.hidden ? 1 : STEP_BACK, tail = clamp(x - left, 28, size.w - 28);
-    const y = Math.max(stage.offsetTop + 2 - (size.h + 20) * (1 - k), at.top - size.h - 22), tip = y + size.h + 20;
+    const y = Math.max(stage.offsetTop + 2, at.top - size.h - 22);
     bubble.style.transform = `translate(${left}px,${y}px)`;
-    front = { left: left + tail * (1 - k), right: left + tail + (size.w - tail) * k, top: tip - (size.h + 20) * k };
   }
 
-  /* The neighbour: words from another house, never from the topic's own tile. */
-
-  function neighborSays(text) {
-    clearTimeout(speaks); speaks = 0;
-    if (!text) {
-      if (!neighbor.classList.contains('waits')) motion.shrink(neighbor, `${neighbor.style.getPropertyValue('--tail')} 100%`);
-      neighbor.hidden = true; house = null;
-      return;
-    }
-    worry.textContent = text;
-    neighbor.hidden = false; house = null;
-    neighbor.firstElementChild.removeAttribute('style');
-    neighbor.classList.add('waits');              // takes its room at once, is seen when its turn comes
-    speaks = setTimeout(comeUp, reducedMotion ? 1 : NEIGHBOR_MS);
-  }
-  function comeUp() {
-    clearTimeout(speaks); speaks = 0;
-    neighbor.classList.remove('waits');
-    paint();
-  }
-
-  // The house whose line to the bubble stays clear of the topic's bubble, then the one farthest to the side.
-  function findHouse() {
-    const own = topic && town.anchor(topic, 'front'), middle = front ? (front.left + front.right) / 2 : 0;
-    const list = HOUSES.map((name) => ({ name, at: measure((side) => town.anchorTile(name, side)) }))
-      .filter(({ at }) => at && !(own && Math.hypot(at.x - own.x, at.front - own.y) < 4))
-      .map(({ name, at }) => ({ name, clear: !front || at.x < front.left - 10 || at.x > front.right + 10 || at.top < front.top - 24, side: Math.abs(at.x - middle) }));
-    list.sort((a, b) => b.clear - a.clear || b.side - a.side);
-    return list.length ? list[0].name : null;
-  }
-
-  function speak() {
-    const w = townBox.clientWidth, wide = neighbor.offsetWidth, tall = neighbor.offsetHeight, ceiling = stage.offsetTop + 2;
-    if (!town.failed && topic && !house) house = findHouse();
-    const at = house && measure((side) => town.anchorTile(house, side));
-    neighbor.classList.toggle('homeless', !at);
-    if (!at) { neighbor.style.transform = `translate(${Math.max(10, (w - wide) / 2)}px,${ceiling}px)`; return; }
-    const x = clamp(at.x - wide / 2, 10, Math.max(10, w - wide - 10));
-    const under = front && front.right > x && front.left < x + wide ? front.top - 6 - tall : Infinity;
-    const y = Math.max(ceiling, Math.min(at.top - tall - 16, under));
-    const tail = clamp(at.x - x, 26, wide - 26), crosses = front && at.x > front.left - 8 && at.x < front.right + 8;
-    const reach = Math.min(at.top + 3, crosses ? front.top - 2 : Infinity) - y - tall;
-    neighbor.style.setProperty('--tail', tail + 'px');
-    neighbor.style.setProperty('--reach', clamp(reach, 12, 150) + 'px');
-    neighbor.style.transform = `translate(${x}px,${y}px)`;
-  }
   const lean = (x) => panel.classList.toggle('right', x >= townBox.clientWidth / 2 - 12);
 
   new ResizeObserver(() => arrange()).observe(panel);
@@ -512,10 +452,6 @@ const signs = (() => {
 
   return {
     point, arrange, paint, putAway,
-    neighbor: neighborSays,
-    // An answer is on its way: the neighbour is there to take it, however fast the visitor was.
-    hear() { if (speaks) comeUp(); },
-    take() { motion.bounce(neighbor.firstElementChild, 'translateY(9px) scale(1.1, .74)'); },
     refit() { pad = '0,0'; arrange(); },          // the town has just arrived and knows no padding yet
     // Boards of a new step hang on the side where the pole stands.
     side() { const at = topic && tileOf(topic); if (at) lean(at.x); else panel.classList.remove('right'); },
@@ -541,10 +477,9 @@ field.addEventListener('beforeinput', (e) => {
   if (!e.isComposing && !composing) submit(field.value);
 });
 field.addEventListener('input', () => {
-  motion.bounce(pole.firstElementChild, 'translateY(4px) scaleX(1.7)');
-  motion.bounce(bubble.firstElementChild, 'scale(1.035, .965)');
-  town.play('tap');
+  motion.typed(field);
   typed();
+  soften(field.value);
 });
 
 function typed() {
@@ -578,7 +513,7 @@ function react(id, state) {
   if (step !== 'home') return;
   if (state === 'closed') motion.bounce($('send').firstElementChild, 'scale(1.18)');  // only the button can go on from here
   else unclear = state === 'unsure';
-  if (unclear && state === 'unsure') motion.bounce(townBox, 'translateY(7px)');       // heard, but not clear yet
+  if (unclear && state === 'unsure') motion.bounce(townBox, 'translateY(2px)');       // heard, but not clear yet
   notice.textContent = quietNotice();
   if (id === undefined || id === liveTopic) return;
   liveTopic = id;
@@ -642,35 +577,41 @@ function drawStarters() {
 
 function start(starter, sign) {
   const li = sign.parentElement, others = [...$('chips').children].filter((x) => x !== li);
-  const g = motion.ghost(sign);
+  motion.slip(sign, $('ask'), dip);
   motion.fold([li.firstElementChild]);
   motion.fall(others.flatMap((x) => [...x.children]));
   begun = starter;
-  field.value = starter.text + ' ';
   live.restart();
-  typed();
-  motion.fly(g, field, () => motion.bounce($('ask'), 'scale(1.03, .94)'));
+  write(starter.text + ' ');
   if (live.offline) return;
   field.focus();  // inside the tap, or iOS does not open the keyboard
   field.setSelectionRange(field.value.length, field.value.length);
 }
 
+// Puts words into the field for the visitor; they are seen being typed.
+function write(text) {
+  const before = field.value;
+  field.value = text;
+  typed();
+  const ask = $('ask').classList;
+  ask.remove('three');
+  ask.toggle('three', field.scrollHeight > field.clientHeight + 1);   // narrow phone: a third line, so that every word is seen
+  motion.type(field, before, text, () => { if ($('send').classList.contains('ready')) motion.bounce($('send').firstElementChild, 'scale(1.18)'); }, soften);
+}
+// The more is written, the more the town around goes out of focus; erasing brings it back.
+const soften = (text) => town.typed(1 - Math.exp(-cleanText(text).length / SOFT_CHARS));
+const dip = () => motion.bounce($('ask'), 'scale(1.02, .95)');
+
 // Without a server the endings are tapped instead of typed. Typing still works.
 function drawEndings(starter) {
-  const other = button(T.otherStarter, () => {
-    field.value = '';
-    typed();
-  });
-  other.classList.add('btn-quiet');
-  chips(T.endings, [
-    ...starter.endings.map((e) => button(e.text, (tap) => {
-      motion.fly(motion.ghost(tap.currentTarget), field, () => motion.bounce($('ask'), 'scale(1.03, .94)'));
-      field.value = `${starter.text} ${e.text}`;
-      typed();
-    })),
-    other,
-  ], false);
+  chips(T.endings, starter.endings.map((e) => button(e.text, (tap) => {
+    const text = `${starter.text} ${e.text}`;
+    if (field.value === text) return;
+    motion.slip(tap.currentTarget, $('ask'), dip);
+    write(text);
+  })), false);
 }
+$('other').addEventListener('click', () => write(''));
 
 // Keep focus in the field until the click arrives, or the closing keyboard moves the button away.
 $('send').addEventListener('mousedown', (e) => e.preventDefault());
@@ -689,6 +630,13 @@ panel.addEventListener('click', (e) => {
   if (!act) return;
   motion.fold([...act.closest('.step').querySelectorAll('.title, .said, .btn:not(.send), .card')]);
   goHome({ keepText: act.dataset.act === 'rewrite' });
+});
+
+$('logo').addEventListener('click', () => {
+  if (!content) return;
+  field.blur();
+  motion.typed(field);
+  goHome({ keepText: false });
 });
 
 /* ---------- visible area and keyboard ---------- */

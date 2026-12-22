@@ -27,7 +27,6 @@
   --pole: 3px;
   --spring: cubic-bezier(.2, 1.9, .4, 1);  /* motion.js puts the spring of the rising tile here */
   --settle: .8s;
-  --step-back: .6;      /* the topic's bubble while the neighbour speaks; STEP_BACK in app.js */
 }
 
 /* Layout */
@@ -62,7 +61,12 @@ main { display: contents; }
   flex: 0 1 auto; min-height: 0; overflow-y: auto; z-index: 2; display: flex; flex-direction: column; align-items: flex-start; gap: var(--gap);
   padding: 0 calc(var(--side) + env(safe-area-inset-right)) var(--gap) calc(var(--side) + env(safe-area-inset-left));
 }
-.planted .starts { display: contents; }
+.planted .starts, .planted .head { display: contents; }
+.head { display: flex; align-items: stretch; gap: 6px; }
+.head .back { display: grid; place-items: center; width: 48px; min-height: 46px; padding: 0; }
+.head .title-home { display: grid; align-items: center; }
+.or { padding: 4px; font-size: var(--fs-label); }
+.starts:not([data-mode=endings]) :is(.back, .or) { display: none !important; }
 .no-room .town { opacity: 0; }
 .panel {
   flex: 0 0 auto; max-height: 78%; overflow-y: auto; overscroll-behavior: contain; z-index: 2;
@@ -72,7 +76,7 @@ main { display: contents; }
 .panel.right .step:not([data-view=home]), .panel.right .choices { align-items: flex-end; }
 .step > .choices, .step > .chips, .step > .ask, .step > .card, .step > .btn-main { align-self: stretch; }
 [data-view=wait] { min-height: 296px; }   /* close to the question's height, so the town is not resized twice */
-.ask { display: flex; align-items: stretch; }
+.ask { position: relative; display: flex; align-items: stretch; }
 .line { flex: 1 1 auto; min-width: 0; display: grid; }
 .line > * { grid-area: 1 / 1; min-width: 0; }
 .send { flex: none; }
@@ -109,7 +113,12 @@ main { display: contents; }
 /* Appearance */
 .top { z-index: 3; }
 .top p { height: 32px; padding: 0 4px; line-height: 32px; white-space: nowrap; }
-.wordmark { color: var(--blue); font-size: 19px; font-weight: 800; letter-spacing: 0; }
+.wordmark button {
+  height: 44px; margin: -6px -10px; padding: 0 10px; border: 0; background: none; color: var(--blue); font: 800 19px/44px var(--font); letter-spacing: 0;
+  cursor: pointer; touch-action: manipulation;
+}
+.wordmark button:active { opacity: .6; }
+.wordmark button:focus-visible { outline: 3px solid var(--blue); outline-offset: -4px; }
 .badge { font-size: var(--fs-badge); }
 
 .title {
@@ -175,21 +184,16 @@ main { display: contents; }
   content: ""; position: absolute; left: var(--tail, 50%); top: calc(100% - 1px); margin-left: -13px;
   border: 13px solid transparent; border-top: 20px solid var(--blue); border-bottom: 0;
 }
-/* The neighbour: another person's words, so white and round, on a line that ends at their own house. */
-[data-step=question] .bubble p { transform: scale(var(--step-back)); }
-.neighbor { position: absolute; left: 0; top: 0; z-index: 2; max-width: calc(100% - 20px); pointer-events: none; }
-.neighbor.waits { visibility: hidden; }
-.says {
-  position: relative; padding: 9px 18px 13px; border-radius: 22px; background: var(--board);
-  transform-origin: var(--tail, 50%) calc(100% + var(--reach, 14px));
-}
-.says::after {
-  content: ""; position: absolute; left: var(--tail, 50%); top: calc(100% - 1px); width: 22px; height: var(--reach, 14px); margin-left: -11px;
-  background: var(--board); clip-path: polygon(0 0, 100% 0, 50% 100%);
-}
-.homeless .says::after { display: none; }
-.says small { display: block; color: #565d65; font-size: var(--fs-badge); }
-.says p { font-size: 21px; font-weight: 800; line-height: 1.25; letter-spacing: -.04em; text-wrap: balance; }
+/* The AI passes on another person's opinion (marked as an example), then asks. */
+/* Like a chat: the AI's box on the left with its tail, the visitor's choices on the right. */
+.panel .step[data-view=question] { align-items: flex-end; }
+.panel .step[data-view=question] .choices { align-items: flex-end; }
+.step .tells { position: relative; align-self: flex-start; display: flex; flex-direction: column; gap: 5px; max-width: 100%; border-radius: 4px 16px 16px 16px; }
+.tells::before { content: ""; position: absolute; left: -8px; top: 0; width: 12px; height: 13px; background: var(--ink); clip-path: polygon(0 0, 100% 0, 100% 100%); }
+.tells small { color: #c9ced4; font-size: var(--fs-badge); font-weight: 500; letter-spacing: -.02em; }
+.tells small b { display: inline-block; margin-right: 7px; padding: 1px 7px; border-radius: 9px; background: var(--blue); color: #fff; font-weight: 800; letter-spacing: 0; }
+.tells q { quotes: "“" "”"; font-size: 21px; font-weight: 500; text-wrap: balance; }
+.tells #then { font-size: clamp(21px, 5.9vw, 23px); }
 [data-view=question] .title { font-size: clamp(22px, 6.2vw, 26px); }
 #answers .btn { min-width: 58%; }   /* wide enough to hang on the pole */
 .answered .choices, .answered .btn-quiet { visibility: hidden; }
@@ -212,7 +216,6 @@ main { display: contents; }
   transform: none !important; white-space: inherit;
 }
 .ghost, .ghost *, .ghost *::before, .ghost *::after { animation: none !important; }   /* or the copy would come in once more */
-.ghost.landed > * { background: none !important; }
 
 .ghost .btn { display: flex; align-items: center; white-space: nowrap; }
 .ghost .btn-main { justify-content: center; }
@@ -224,7 +227,6 @@ main { display: contents; }
 
   .pole i { animation: grow var(--settle) var(--spring); }
   .bubble p { animation: pop var(--settle) var(--spring); transition: transform var(--settle) var(--spring); }
-  .neighbor:not(.waits) .says { animation: speak var(--settle) var(--spring); }
 
   /* A step unrolls down the pole: each board drops out from behind the one above it. */
   .step:not([data-view=home]) > .title, .step > .said, .choices .btn, .chips .btn, .card { animation: unroll var(--settle) var(--spring) backwards; transform-origin: var(--hang, 50%) 0; }
@@ -232,11 +234,12 @@ main { display: contents; }
   .choices .btn:nth-child(2), .chips li:nth-child(2) .btn { animation-delay: .13s; }
   .choices .btn:nth-child(3), .chips li:nth-child(3) .btn { animation-delay: .19s; }
   .card { animation-name: unroll-card; }
-  /* One after the other: the tile lands, the neighbour speaks, the question asks about both. */
-  .step[data-view=question] > .title { animation-delay: .95s; }
-  #answers .btn:nth-child(1) { animation-delay: 1.08s; }
-  #answers .btn:nth-child(2) { animation-delay: 1.15s; }
-  #answers .btn:nth-child(3) { animation-delay: 1.22s; }
+  /* One after the other: the tile lands, the AI tells, then it asks and the answers come. */
+  .step[data-view=question] > .title { animation-delay: .4s; }
+  #then { animation: rise .35s ease-out 1.25s backwards; }
+  #answers .btn:nth-child(1) { animation-delay: 1.4s; }
+  #answers .btn:nth-child(2) { animation-delay: 1.47s; }
+  #answers .btn:nth-child(3) { animation-delay: 1.54s; }
   .planted .chips .btn { animation: plant var(--settle) var(--spring) backwards; transform-origin: var(--hang, 50%) 50%; }
   .planted .stem { animation: grow var(--settle) var(--spring) .3s backwards;   /* after the town has turned back */
     transform-origin: 50% 0; }
@@ -248,16 +251,18 @@ main { display: contents; }
   /* Waiting: the blank of the starters is written over and over. */
   #wait-title::after { content: ""; display: inline-block; width: 26px; margin-left: 8px; border-bottom: 3px solid; vertical-align: -3px; transform-origin: 0 50%; animation: write 1s ease-in-out infinite; }
 
+  @keyframes rise { from { transform: translateY(6px); opacity: 0; } }
+  .typing span::after { animation: blink .5s steps(1) infinite alternate; }
+  @keyframes blink { to { opacity: 0; } }
   @keyframes grow { from { transform: scaleY(0); } }
   @keyframes pop { from { transform: scale(.55); opacity: 0; } }
-  @keyframes speak { from { transform: scale(.2); opacity: 0; } }
   @keyframes unroll { from { transform: translateY(-30px) scaleY(.2); opacity: 0; } }
   @keyframes unroll-card { from { transform: translateY(-30px) scaleY(.6); opacity: 0; } }   /* tall: a smaller share, or it swings over the button */
   @keyframes plant { from { transform: scale(.2); opacity: 0; } }
   @keyframes write { 0% { transform: scaleX(0); } 60%, 100% { transform: scaleX(1); } }
 }
 @media (prefers-reduced-motion: reduce) {
-  .bubble p, .neighbor:not(.waits) .says, .step, .pole i { animation: fade .25s ease-out; }
+  .bubble p, .step, .pole i { animation: fade .25s ease-out; }
   @keyframes fade { from { opacity: 0; } }
 }
 
@@ -293,3 +298,11 @@ main { display: contents; }
   .pick .send { width: 46px; height: 46px; }
   [data-view=wait] { min-height: 290px; }
 }
+/* Words being typed for the visitor (motion.js): a layer over the field, whose own words stay unseen meanwhile. */
+.ask > .typing { position: absolute; margin: 0; overflow: hidden; white-space: pre-wrap; word-break: keep-all; pointer-events: none; }
+.typing:empty::before, .typing.typed::before { content: none; }
+.typing.field, .typing.field:placeholder-shown { line-height: 29px; }
+.typing span::after { content: ""; display: inline-block; width: 2px; height: 1.1em; margin: 0 -2px 0 1px; background: var(--blue); vertical-align: -.2em; }
+.types > .typed:not(.typing), .types .field:not(.typing) { color: transparent; caret-color: transparent; }
+.types .field::placeholder, .types .hint { color: transparent; opacity: 0; }
+.types .send.ready { background: #c3c8ce; }

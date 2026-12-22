@@ -21,6 +21,28 @@ document.documentElement.style.setProperty('--spring', SPRING);
 // iOS shows :active only when the page listens for touches.
 document.addEventListener('touchstart', () => {}, { passive: true });
 
+const SLIP = 380;                                // ms until a chosen board is behind the chat field
+const ERASE = 16, KEY = 34;                      // ms per erased letter and per key
+
+// What stands in the field after each key: [words, ms until the next key].
+const LEADS = [...'ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ'];
+function keys(from, to) {
+  let same = 0;
+  while (same < from.length && from[same] === to[same]) same++;
+  const out = [];
+  for (let n = from.length; n >= same; n--) out.push([from.slice(0, n), ERASE]);
+  out[out.length - 1][1] = 130;                  // a breath before writing
+  for (let n = same; n < to.length; n++) {
+    const before = to.slice(0, n), c = to.charCodeAt(n) - 0xac00;
+    if (c >= 0 && c < 11172) {
+      out.push([before + LEADS[Math.floor(c / 588)], KEY]);
+      if (c % 28) out.push([before + String.fromCharCode(0xac00 + c - c % 28), KEY]);
+    }
+    out.push([before + to[n], KEY]);
+  }
+  return out;
+}
+
 export function createMotion(app) {
   const [back, front] = ['ghosts', 'ghosts front'].map((name) => {
     const layer = document.createElement('div');
@@ -29,6 +51,7 @@ export function createMotion(app) {
     app.append(layer);
     return layer;
   });
+  const typing = new Map();                      // field -> ends its typing at once
   const running = new Map();                     // element -> its small bounce
 
   const box = (el) => {
@@ -83,28 +106,49 @@ export function createMotion(app) {
       leave(g, [{ transform: 'none', opacity: 1 }, { transform: 'scale(1.06)', opacity: 1, offset: 0.3 }, { transform: 'scale(0)', opacity: 0.6 }],
         { duration: 170, easing: 'ease-in' });
     },
-    // Flies to an element until its words lie on the first line there, then dissolves.
+    // Slides down behind an element that lies above it (the chat field) and is gone once it is covered.
     // The aim is read again on every frame: the keyboard may push it up meanwhile.
-    fly(g, target, landed) {
+    slip(el, target, landed) {
+      const g = ghost(el, back);
       if (!g) { landed?.(); return; }
-      const start = performance.now(), { x, y } = g.at, OVER = 5;   // px past the aim: more, and the words would lie beside those they become
-      const own = getComputedStyle(g.firstElementChild), goal = getComputedStyle(target), px = parseFloat;
-      const inX = px(goal.paddingLeft) - px(own.paddingLeft), inY = px(goal.paddingTop) + px(goal.lineHeight) / 2 - g.at.h / 2;
-      let hit = false;
+      const start = performance.now(), { x, y, w, h } = g.at;
       (function frame(now) {
-        const t = Math.max(0, Math.min(1, (now - start) / SETTLE));
         if (!g.isConnected) return;
-        if (!target.offsetWidth) { g.remove(); return; }
-        const to = box(target), k = at(t);
-        const lift = Math.sin(Math.PI * Math.min(1, t / 0.22)) * 14;
-        const dx = to.x + inX - x, dy = to.y + inY - y;
-        const far = k > 1 ? 1 + Math.min(k - 1, OVER / Math.max(1, Math.hypot(dx, dy))) : k;
-        g.style.transform = `translate(${dx * far}px,${dy * far - lift}px)`;
-        g.style.opacity = Math.min(1, (0.36 - t) / 0.14);
-        if (!hit && t > 0.22) { hit = true; g.classList.add('landed'); landed?.(); }
-        if (t < 0.36) requestAnimationFrame(frame); else g.remove();
+        const t = Math.max(0, Math.min(1, (now - start) / SLIP)), to = box(target);
+        if (t === 1 || !to.w) { g.remove(); landed?.(); return; }
+        const k = t * t * (3 - 2 * t), size = 1 - 0.2 * k;                       // a little smaller, so that no corner looks out
+        const dx = Math.min(Math.max(x, to.x + 22), to.x + to.w - w * 0.8 - 22) - x - w * 0.1, dy = to.y + to.h / 2 - y - h / 2;
+        g.style.transform = `translate(${dx * k}px,${dy * k}px) scale(${size})`;
+        requestAnimationFrame(frame);
       })(start);
     },
+    // Shows how the words of a field are erased back to what stays and the new ones are typed, syllable by syllable
+    // as on a Korean keyboard. The field itself has its new words from the start; a layer above plays the typing.
+    type(el, from, to, done, each) {
+      typing.get(el)?.();
+      if (reduced || from === to || !el.offsetWidth) { each?.(to); done?.(); return; }
+      const layer = document.createElement('p'), text = document.createElement('span'), bar = el.closest('.ask');
+      layer.className = `${el.className} typing`;
+      layer.setAttribute('aria-hidden', 'true');
+      layer.append(text);
+      const a = el.getBoundingClientRect(), b = bar.getBoundingClientRect();
+      layer.style.cssText = `left:${a.left - b.left}px;top:${a.top - b.top}px;width:${a.width}px;height:${a.height}px`;
+      bar.append(layer);
+      bar.classList.add('types');
+      const frames = keys(from, to), pace = Math.min(1, 1100 / frames.reduce((n, f) => n + f[1], 0));
+      let timer = 0, i = 0;
+      const end = () => { clearTimeout(timer); each?.(to); layer.remove(); bar.classList.remove('types'); typing.delete(el); done?.(); };
+      typing.set(el, end);
+      (function next() {
+        if (i === frames.length) { end(); return; }
+        text.textContent = frames[i][0];
+        each?.(frames[i][0]);
+        layer.scrollTop = layer.scrollHeight;
+        timer = setTimeout(next, frames[i++][1] * pace);
+      })();
+    },
+    // Ends the typing at once; the words are there.
+    typed(el) { typing.get(el)?.(); },
     // Flies into an element and is swallowed: it shrinks on the way, so that its words never lie over the words there.
     feed(g, target, landed) {
       if (!g || !target.offsetWidth) { g?.remove(); landed?.(); return; }

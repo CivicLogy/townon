@@ -1,13 +1,13 @@
 // Miniature town on a turntable.
 //
-// createTown(container, options) -> Promise of { react, tap, land, bloom, reset, anchor, anchorTile, setPadding, dispose }
+// createTown(container, options) -> Promise of { react, typed, land, bloom, reset, anchor, anchorTile, setPadding, dispose }
 //   options: assetBase (folder with town/), reducedMotion, bubble (false: the page draws its own),
 //            padding { top, right, bottom, left } in px that other things cover, onFrame() after each drawn frame,
 //            swap (for tests: replaces the list "swap" of town.json)
-//   react(topicId, label)  turns the town, the topic's tile pops up like a block, the rest turns pale and goes out of focus; the newest call wins
+//   react(topicId, label)  turns the town, the topic's tile floats up, the rest turns pale and goes out of focus; the newest call wins
 //                          the same topic again does nothing while its tile is up; after land() or bloom() the tile
 //                          pops up again and the rest turns pale and blurred, without a turn or an exchange
-//   tap()                  a letter was typed: a very small bounce of the raised tile
+//   typed(k)               k 0..1, how much has been written: the rest of the town goes out of focus by this share
 //   land()                 confirmed: the raised tile drops with a thump and the neighbours jump
 //   bloom()                the card is done: focus and colour return in a wave that starts at the chosen tile
 //   reset()                the tile folds back, the colour returns, then the town turns to the start view
@@ -16,13 +16,13 @@
 //   anchorTile(name, at)   the same for a tile by its name in town.json (villa, home, sea ...), whatever stands there
 //   setPadding(padding)    glides to the new free area
 // Topics listed in town.json under "swap": { topicId: { tile, cell, top } } exchange the whole tile that stands in the
-// cell: the old one sinks into the ground, the new one shoots up. Its files load in the background after the start
+// cell: in the air it turns over, the new building is on its underside. Its files load in the background after the start
 // view, or at once when its topic is chosen; it is in graphics memory only while it is needed. Until it is there,
 // and for all other topics, the tile that stands there is raised. A tile of the town itself can be named too: it then
 // stands in the cell a second time and costs no download and almost no memory.
-// tap, land and bloom do nothing while no topic is shown. With reducedMotion everything only fades.
+// land and bloom do nothing while no topic is shown. With reducedMotion everything only fades.
 //
-// Tiles come from _작업/타일/도구/bake_tile.py: town/<name>.bin (shape), <name>.webp (colour with light) and town.json.
+// Tiles: town/<name>.bin (shape), <name>.webp (colour with light) and town.json.
 // Light is part of the pictures, so shadows turn with the board, as on a real model.
 
 // Tile of each topic.
@@ -32,18 +32,19 @@ const TILE = {
 };
 // Topics whose bubble stands higher (m), because it would cover the middle of the tile.
 const OVER = { crosswalk: 7 };
-const LIFT = 15;                                 // m, height of the raised tile
+const FLOAT = 27;                                // m, height of the floating tile; it needs about 22 to turn over
+const CLEAR = 20, TURNOVER = [9.5, 0.82];        // m, height at which it begins to turn over; spring of the turn
+const MID = -1.75;                               // middle of the tile, about which it turns
 const RISE = [13, 0.45], FOLD = [19, 0.9];   // springs: speed (1/s), damping (1 = no overshoot)
 const TURN = [11.5, 0.78], SQUASH = [21, 0.32];
 const FALL = 850;                                // m/s2, for the thump
-const SINK = 1000;                               // m/s2, old building going into the ground
 const WAVE = 150;                                // m/s, colour coming back
 const BLUE = 0x005eb8;
-const BLUR = 30;                                 // blur in px per unit of depth difference, only while a topic is shown
-const MAX_BLUR = 9;                              // px
+const BLUR = 0.02, OPEN = 0.75;                  // full blur as a share of the width; share of it while no topic is shown
 const QUARTER = Math.PI / 2;
 
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
+const ease = (x, a, b) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
 const pop = (x) => { const y = x - 1; return 1 + 2.4 * y * y * y + 1.4 * y * y; };
 
 const EL = 36 * Math.PI / 180, C = Math.SQRT1_2, SE = Math.sin(EL), CE = Math.cos(EL);
@@ -51,7 +52,6 @@ const EL = 36 * Math.PI / 180, C = Math.SQRT1_2, SE = Math.sin(EL), CE = Math.co
 const across = (x, z) => (x - z) * C;
 const upward = (x, y, z) => y * CE - (x + z) * C * SE;
 const NEAR = 300, FAR = 720, DIST = 500;
-const depthOf = (x, y, z) => (DIST - ((x + z) * C * CE + y * SE) - NEAR) / (FAR - NEAR);
 const spin = (x, z, a) => [x * Math.cos(a) + z * Math.sin(a), z * Math.cos(a) - x * Math.sin(a)];
 
 const loadImage = (src) => new Promise((ok, fail) => {
@@ -97,13 +97,11 @@ async function createScene(root, base, plan) {
   // Calm picture: softened contrast; the tile pictures are small on purpose, so that tiny details do not flicker.
   // Colour leaves a tile by its own amount (grey); the wave (centre x, z and radius) brings it back.
   const wave = { value: new T.Vector3() };
-  // With cut, nothing is drawn below the ground: for a building that sinks or comes up.
-  const greying = (m, [x, z], grey, cut) => {
-    m.customProgramCacheKey = () => (cut ? 'cut' : 'whole');
+  const greying = (m, [x, z], grey) => {
     m.onBeforeCompile = (sh) => {
       Object.assign(sh.uniforms, { grey, wave, at: { value: new T.Vector2(x, z) } });
-      sh.vertexShader = (cut ? 'varying float high;' : '') + 'varying vec2 spot;uniform vec2 at;\n' + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nspot=position.xz+at;' + (cut ? 'high=(modelMatrix*vec4(transformed,1.)).y;' : ''));
-      sh.fragmentShader = (cut ? 'varying float high;' : '') + 'varying vec2 spot;uniform float grey;uniform vec3 wave;\n' + sh.fragmentShader.replace('#include <dithering_fragment>', (cut ? 'if(high<0.)discard;' : '') + `
+      sh.vertexShader = 'varying vec2 spot;uniform vec2 at;\n' + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nspot=position.xz+at;');
+      sh.fragmentShader = 'varying vec2 spot;uniform float grey;uniform vec3 wave;\n' + sh.fragmentShader.replace('#include <dithering_fragment>', `
         float g=grey*(wave.z>0.?smoothstep(wave.z-14.,wave.z,distance(spot,wave.xy)):1.);
         vec3 rgb=mix(vec3(.84,.83,.81),gl_FragColor.rgb,.74);
         float l=dot(rgb,vec3(.3,.59,.11));
@@ -129,19 +127,22 @@ async function createScene(root, base, plan) {
   }
   // The same shape and picture can stand in several cells.
   function stand(n, g, map) {
-    const { pos } = plan.tiles[n], { group, grey } = blocks[n];
-    const [whole, cut] = [false, true].map((c) => greying(new T.MeshBasicMaterial({ map }), pos, grey, c));
-    const mesh = new T.Mesh(g, whole);
-    group.add(mesh);
-    const leave = () => { group.remove(mesh); whole.dispose(); cut.dispose(); };
-    return { g, map, mesh, whole, cut, leave, dispose: leave };
+    const { pos } = plan.tiles[n], { grey } = blocks[n];
+    const mesh = new T.Mesh(g, greying(new T.MeshBasicMaterial({ map }), pos, grey));
+    mesh.position.y = -MID;
+    blocks[n].pivot.add(mesh);
+    const leave = () => { mesh.parent.remove(mesh); mesh.material.dispose(); };
+    return { g, map, mesh, leave, dispose: leave };
   }
   const extra = {};                              // tiles that take the place of another one, by topic
   const shapes = names.map((n, k) => {
     const { pos } = plan.tiles[n], group = new T.Group();
     group.position.set(pos[0], 0, pos[1]);
     board.add(group);
-    blocks[n] = { group, grey: { value: 0 } };
+    const pivot = new T.Group(), back = new T.Group();   // back: the underside of a tile that turns over
+    pivot.position.y = MID; back.rotation.x = Math.PI;
+    pivot.add(back); group.add(pivot);
+    blocks[n] = { group, pivot, back, grey: { value: 0 } };
     const own = blocks[n].own = build(n, bins[k], pics[k]);
     trash.push(own);
     return { pos, p: own.p };
@@ -152,28 +153,30 @@ async function createScene(root, base, plan) {
     const g = new T.PlaneGeometry(half * 2, half * 2);
     const m = new T.MeshBasicMaterial({ map: texture(groundPic), transparent: true });
     const mesh = new T.Mesh(g, m);
-    mesh.rotation.x = -Math.PI / 2; mesh.position.y = y;
+    mesh.rotation.x = -Math.PI / 2; mesh.position.y = y; mesh.renderOrder = -1;   // first, so that dipping tiles stay clean
     trash.push(g, m);
     board.add(mesh);
   }
 
-  // Sides of the block under each tile, as tall as the tile is raised.
+  // Under each tile: its core, seen while it turns over, the bare ground it leaves and its shadow there.
   {
-    const g = new T.BoxGeometry(plan.cell - 0.1, 1, plan.cell - 0.1);
-    // Six faces: +x, -x, top, bottom, +z, -z; neighbours differ, so the corner shows from every side.
-    const m = [0xd6d1c8, 0xa9a59e, 0xc9c5bd, 0, 0xb9b4ac, 0xbdb8b0].map((color) => new T.MeshBasicMaterial({ color }));
-    const slab = new T.BoxGeometry(plan.cell - 0.3, 1.7, plan.cell - 0.3);
-    trash.push(g, slab, ...m);
+    const slab = new T.BoxGeometry(plan.cell - 0.3, 1.7, plan.cell - 0.3), flat = new T.PlaneGeometry(plan.cell, plan.cell);
+    const inside = new T.MeshBasicMaterial({ color: 0xb9b4ac });
+    const c = document.createElement('canvas'); c.width = c.height = 128;
+    const x = c.getContext('2d'), d = x.createRadialGradient(64, 64, 10, 64, 64, 64);
+    [[0, 0.3], [0.55, 0.2], [1, 0]].forEach(([at, a]) => d.addColorStop(at, `rgba(40,45,55,${a})`));
+    x.fillStyle = d; x.fillRect(0, 0, 128, 128);
+    const dark = texture(c);
+    trash.push(slab, flat, inside);
     names.forEach((n) => {
-      const side = blocks[n].side = new T.Mesh(g, m);
-      side.visible = false;
-      blocks[n].group.add(side);
-      // Bare ground of the cell while one building goes and the next comes.
-      const own = m.map((x) => greying(x.clone(), plan.tiles[n].pos, blocks[n].grey, false));
-      trash.push(...own);
-      const bare = blocks[n].bare = new T.Mesh(slab, own);
-      bare.visible = false;
-      blocks[n].group.add(bare);
+      const b = blocks[n], core = b.core = new T.Mesh(slab, inside);
+      const ground = [0xd6d1c8, 0xa9a59e, 0xc9c5bd, 0, 0xb9b4ac, 0xbdb8b0].map((color) => greying(new T.MeshBasicMaterial({ color }), plan.tiles[n].pos, b.grey));
+      const bare = b.bare = new T.Mesh(slab, ground);
+      const shade = b.shade = new T.Mesh(flat, new T.MeshBasicMaterial({ map: dark, transparent: true, depthWrite: false }));
+      shade.rotation.x = -Math.PI / 2;
+      core.visible = bare.visible = shade.visible = false;
+      trash.push(...ground, shade.material);
+      b.pivot.add(core); b.group.add(bare, shade);
     });
   }
 
@@ -192,7 +195,7 @@ async function createScene(root, base, plan) {
       });
       group.visible = false;
       trash.push(m);
-      blocks[n].group.add(group);
+      blocks[n].pivot.add(group);
       edges[n] = { group, m };
     });
   }
@@ -202,7 +205,7 @@ async function createScene(root, base, plan) {
   target.depthTexture = new T.DepthTexture(4, 4, T.UnsignedIntType);
   const u = {
     pic: { value: target.texture }, dep: { value: target.depthTexture }, px: { value: new T.Vector2() },
-    focus: { value: 0 }, keep: { value: 0 }, power: { value: 0 }, most: { value: 1 }, count: { value: 32 }, step0: { value: 0 },
+    spot: { value: new T.Vector2() }, most: { value: 1 }, count: { value: 32 }, step0: { value: 0 },
     wave, ax: { value: new T.Vector4() }, az: { value: new T.Vector4() },
   };
   const blurMat = new T.ShaderMaterial({
@@ -211,11 +214,12 @@ async function createScene(root, base, plan) {
     fragmentShader: `
       precision highp float;
       varying vec2 w; uniform sampler2D pic; uniform highp sampler2D dep;
-      uniform vec2 px; uniform float focus, keep, power, most, step0; uniform int count;
+      uniform vec2 px, spot; uniform float most, step0; uniform int count;
       uniform vec3 wave; uniform vec4 ax, az;      // ax, az: picture position and depth -> x and z on the board
       float size(float z, vec2 p){
-        float s=min(max(abs(min(z,.93)-focus)-keep,0.)*power, most);
-        if(wave.z>0.){ vec4 q=vec4(p,z,1.); s*=smoothstep(wave.z-14.,wave.z+10.,distance(vec2(dot(ax,q),dot(az,q)),wave.xy)); }
+        vec4 q=vec4(p,min(z,.93),1.); vec2 g=vec2(dot(ax,q),dot(az,q)), d=abs(g-spot);
+        float s=most*smoothstep(20.,52.,max(d.x,d.y));     // sharp on the chosen tile, more blurred with the distance from it
+        if(wave.z>0.) s*=smoothstep(wave.z-14.,wave.z+10.,distance(g,wave.xy));
         return s;
       }
       void main(){
@@ -239,9 +243,7 @@ async function createScene(root, base, plan) {
   let w = 0, h = 0, ratio = 0, rest = null;
   const dir = new T.Vector3(C * CE, SE, C * CE), right = new T.Vector3(C, 0, -C), up = new T.Vector3(-C * SE, CE, -C * SE);
   cam.quaternion.setFromRotationMatrix(new T.Matrix4().makeBasis(right, up, dir));
-  const rim = plan.cell * 1.5, near = depthOf(rim, 5, rim), far = depthOf(-rim, 0, -rim);
   root.prepend(canvas);
-  { const { mesh, whole, cut } = blocks[names[0]].own; mesh.material = cut; renderer.compile(scene, cam); mesh.material = whole; }  // no pause at the first exchange
 
   return {
     canvas, shapes,
@@ -276,21 +278,30 @@ async function createScene(root, base, plan) {
       for (const n in edges) { const k = s.edge[n] || 0; edges[n].group.visible = k > 0.01; edges[n].m.opacity = k; }
       wave.value.set(s.wave.x, s.wave.z, s.wave.r);
       for (const n in blocks) {
-        const { group, own, side, bare, grey } = blocks[n], { y, q, on, pit } = s.tile[n];
-        const it = (on && extra[on]) || own, low = pit && y < 0;
-        if (blocks[n].it !== it) { if (blocks[n].it) blocks[n].it.mesh.visible = false; it.mesh.visible = true; blocks[n].it = it; }
-        group.position.y = y; it.mesh.scale.y = 1 + q;
-        it.mesh.material = low ? it.cut : it.whole;
-        bare.visible = low; bare.position.y = -0.87 - y;
-        edges[n].group.position.y = low ? Math.max(0, -y) : 0;
-        grey.value = s.tile[n].grey;
-        side.visible = y > 0.05;
-        if (side.visible) { side.scale.y = y; side.position.y = -1.7 - y / 2; }
+        const b = blocks[n], { y, q, on, flip } = s.tile[n], top = (on && extra[on]) || b.own, a = flip ? flip.a : 0;
+        const under = flip ? (flip.to && extra[flip.to]) || b.own : null;
+        // The tile that turned over is hung upright again: it looks the same either way.
+        [b.top, b.under].forEach((it) => { if (it && it !== top && it !== under) it.mesh.visible = false; });
+        if (b.top !== top) b.pivot.add(top.mesh);
+        if (under && b.under !== under) b.back.add(under.mesh);
+        b.top = top; b.under = under;
+        b.group.position.y = y; b.pivot.rotation.x = a;
+        // While it turns, the one building goes and the other comes: neither swings through the town.
+        const old = 1 - ease(a, 1, 2.2), young = ease(a, 0.9, 2.3);
+        top.mesh.visible = old > 0.01; top.mesh.scale.y = Math.max(0.01, old) * (1 + q);
+        if (under) { under.mesh.visible = young > 0.01; under.mesh.scale.y = Math.max(0.01, young) * (1 + q); }
+        // In the air the blue edge is as high as the whole tile, on the ground as thin as everywhere else.
+        const down = 1 - clamp(y / 8, 0, 1), e = edges[n].group;
+        e.scale.y = 2 - down; e.position.y = 1.2 + 0.55 * down;
+        b.core.visible = y > 1;
+        b.bare.visible = y > 0.05; b.bare.position.y = -0.87 - y;
+        b.shade.visible = y > 0.3; b.shade.position.y = 0.05 - y; b.shade.material.opacity = clamp(y / 8, 0, 1);
+        b.grey.value = s.tile[n].grey;
       }
       // Nothing is blurred: while moving the town is drawn straight to the screen, at rest it is only scaled down.
       const sharp = s.blur < 0.2;
       if (sharp && s.moving) { renderer.setRenderTarget(null); renderer.render(scene, cam); return; }
-      if (s.wave.r) {
+      {
         const cos = Math.cos(s.yaw), sin = Math.sin(s.yaw), far0 = DIST - NEAR, deep = FAR - NEAR;
         // World x and z of a point on the picture: middle, then per picture width, height and depth; then turned back.
         const X = [2 * hw * C, -2 * hh * C * SE, -deep * C * CE, 0], Z = [-2 * hw * C, -2 * hh * C * SE, -deep * C * CE, 0];
@@ -299,11 +310,8 @@ async function createScene(root, base, plan) {
         u.ax.value.fromArray(X.map((x, i) => x * cos - Z[i] * sin));
         u.az.value.fromArray(Z.map((z, i) => z * cos + X[i] * sin));
       }
-      u.focus.value = s.focus; u.keep.value = s.keep;
-      u.power.value = s.blur * ratio;
-      // Look only as far as the largest blur in this view: the samples then lie closer together.
-      const reach = Math.max(s.focus - near, far - s.focus) - s.keep;
-      u.most.value = clamp(reach * s.blur, 1, MAX_BLUR) * ratio;
+      u.spot.value.set(s.x, s.z);
+      u.most.value = Math.max(1, s.blur * ratio);
       u.count.value = sharp ? 0 : s.moving ? 28 : 96;
       // Samples read a copy of the picture reduced to about the distance between them, so no grid shows.
       u.step0.value = Math.max(0, Math.log2(1.4 * u.most.value / Math.sqrt(u.count.value || 1) * target.width / canvas.width));
@@ -443,11 +451,13 @@ export async function createTown(container, {
   // What is drawn now. Every value moves from where it is, so a new request never causes a jump.
   const s = { ...size(), edge: {}, tile: {}, wave: { x: 0, z: 0, r: 0 }, moving: false, slow: false };
   // Each tile: height y, stretch q, their speeds, amount of grey.
-  // on: topic whose tile stands here instead of the town's own (null: own); pit: an exchange is under way.
-  names.forEach((n) => { s.tile[n] = { y: 0, vy: 0, q: 0, vq: 0, grey: 0, on: null, pit: false, sinking: false, coming: false }; });
-  const topOf = (n) => { const { on } = s.tile[n]; return on ? swaps[on].top || plan.tiles[swaps[on].tile].top : plan.tiles[n].top; };
+  // on: topic whose tile stands here instead of the town's own (null: own); flip: { to, a, va } while the tile turns over to another one.
+  names.forEach((n) => { s.tile[n] = { y: 0, vy: 0, q: 0, vq: 0, grey: 0, on: null, flip: null }; });
+  const heightOf = (n, on) => (on ? swaps[on].top || plan.tiles[swaps[on].tile].top : plan.tiles[n].top);
+  const topOf = (n) => { const { on, flip } = s.tile[n], h = heightOf(n, on); return flip ? h + (heightOf(n, flip.to) - h) * ease(flip.a, 0.9, 2.3) : h; };
   const goal = { yaw: 0 }, speed = {};
   // phase of the chosen tile: wait (the town turns) -> up -> drop -> down
+  let level = reducedMotion ? 1 : 0;             // share of the full blur, see typed()
   let picked = null, phase = '', blooming = false, label = '', said = '', bubbleK = 0, riseAt = 0, bubbleAt = 0, turnAt = 0;
   let kicks = [];                                // pushes to tiles that come a little later: { at, n, vy, vq }
 
@@ -477,7 +487,7 @@ export async function createTown(container, {
   }
   function release() {                           // whatever is neither seen nor wanted leaves graphics memory
     for (const id in live) {
-      if (live[id] === 'ready' && s.tile[swaps[id].cell].on !== id && !(picked && picked.id === id)) { scene.remove(id); delete live[id]; }
+      if (live[id] === 'ready' && s.tile[swaps[id].cell].on !== id && s.tile[swaps[id].cell].flip?.to !== id && !(picked && picked.id === id)) { scene.remove(id); delete live[id]; }
     }
   }
   // Which tile should stand in cell n now.
@@ -509,16 +519,15 @@ export async function createTown(container, {
     goal.u = (b.u0 + b.u1) / 2 + (s.w / 2 - free.left - fw / 2) / scale;
     goal.v = (b.v0 + b.v1) / 2 + (free.top + fh / 2 - s.h / 2) / scale;
     const [x, z] = picked ? spin(picked.x, picked.z, goal.yaw) : [0, 0];
-    goal.focus = depthOf(x, picked ? 12 : 5, z);
-    goal.keep = picked ? 0.06 : 0.02;
-    goal.blur = picked && !(blooming && !s.wave.r) ? BLUR : 0;  // the wave itself takes the blur away
+    goal.x = picked ? picked.x : 0; goal.z = picked ? picked.z : 0;
+    goal.blur = blooming && !s.wave.r ? 0 : s.w * BLUR * (picked ? 1 : reducedMotion ? 0 : OPEN) * level;  // the wave itself takes the blur away
   }
-  const KEYS = ['yaw', 'half', 'u', 'v', 'focus', 'keep', 'blur'];
-  const NEAR_ENOUGH = { yaw: 0.002, half: 0.05, u: 0.05, v: 0.05, focus: 0.0005, keep: 0.0005, blur: 0.1 };
+  const KEYS = ['yaw', 'half', 'u', 'v', 'x', 'z', 'blur'];
+  const NEAR_ENOUGH = { yaw: 0.002, half: 0.05, u: 0.05, v: 0.05, x: 0.1, z: 0.1, blur: 0.1 };
 
   function where(p, front) {
     const k = s.w / 2 / s.half, [x, z] = spin(p.x, p.z, s.yaw), lift = still ? 0 : s.tile[p.name].y;
-    const high = front ? (still || !s.tile[p.name].pit ? lift : Math.max(0, lift)) : Math.max(2, lift + topOf(p.name) + 0.5 + p.over);
+    const high = front ? lift : Math.max(2, lift + topOf(p.name) + 0.5 + p.over);
     const r = front ? plan.cell / 2 * Math.max(Math.abs(Math.cos(s.yaw)), Math.abs(Math.sin(s.yaw))) : 0;
     const X = s.w / 2 + (across(x, z) - s.u) * k;
     const Y = s.h / 2 - (upward(x + r, high, z + r) - s.v) * k;
@@ -578,7 +587,7 @@ export async function createTown(container, {
 
     if (phase === 'wait') {
       busy = true;
-      if (now >= riseAt) { phase = 'up'; if (wanted(picked.name) === s.tile[picked.name].on) { const t = s.tile[picked.name]; t.vy += 70; t.vq += 1.5; ripple(now, -26); } }
+      if (now >= riseAt) { phase = 'up'; const t = s.tile[picked.name]; t.vy += 70; t.vq += 1.5; ripple(now, -26); }
     }
     kicks = kicks.filter((k) => {
       if (now < k.at) return true;
@@ -588,25 +597,16 @@ export async function createTown(container, {
     if (kicks.length) busy = true;
     names.forEach((n) => {
       const t = s.tile[n], mine = picked && picked.name === n;
-      if (!t.sinking && wanted(n) !== t.on) { t.sinking = t.pit = true; t.vy = Math.min(t.vy, 0); }
-      if (t.sinking) {
-        busy = true;
-        t.vy -= SINK * dt / 1000; t.y += t.vy * dt / 1000;
-        if (t.y < -topOf(n) - 2) {               // out of sight: the next building starts below the ground
-          t.on = wanted(n); t.sinking = false; t.coming = true;
-          t.y = -topOf(n) - 2;
-        }
-      } else if (t.pit) {                        // up to the ground, and from there exactly like a tile that pops up
-        busy = true;
-        const up = mine && phase !== 'down', v = up ? 70 : 24;
-        t.vy = v - t.y * 4.5; t.y += t.vy * dt / 1000;
-        if (t.y >= 0) { t.y = 0; t.vy = v; t.pit = false; if (up) { t.vq += 1.5; ripple(now, -26); } }
-      } else if (mine && phase === 'drop' && !t.coming) {
+      // Another building is wanted here: the tile goes up, turns over and, if nobody chose it, comes down again.
+      if (!t.flip && wanted(n) !== t.on && t.y > CLEAR) t.flip = { to: wanted(n), a: 0, va: 0 };
+      if (t.flip && !spring(t.flip, 'a', 'va', Math.PI, TURNOVER, dt, 0.01)) { t.on = t.flip.to; t.flip = null; }
+      const turns = t.flip || wanted(n) !== t.on;
+      if (turns) busy = true;
+      if (mine && phase === 'drop' && !turns) {
         busy = true;
         t.vy -= FALL * dt / 1000; t.y += t.vy * dt / 1000;
-        if (t.y <= 0) { t.y = 0; phase = 'down'; t.vy = 32; t.vq -= 2.6; ripple(now, 44); }
-      } else busy = spring(t, 'y', 'vy', mine && (phase === 'up' || (phase === 'drop' && t.coming)) ? LIFT : 0, mine || Math.abs(t.y) < 4 ? RISE : FOLD, dt, 0.04) || busy;
-      if (t.coming && t.y > (mine && phase !== 'down' ? LIFT : 0) - 1) t.coming = false;
+        if (t.y <= 0) { t.y = 0; phase = 'down'; t.vy = 32; t.vq -= 2.6; ripple(now, 50); }
+      } else busy = spring(t, 'y', 'vy', turns || (mine && phase === 'up') ? FLOAT : 0, mine || Math.abs(t.y) < 4 ? RISE : FOLD, dt, 0.04) || busy;
       busy = spring(t, 'q', 'vq', 0, SQUASH, dt, 0.0008) || busy;
       t.grey = toward(t.grey, picked && !mine && !(blooming && !s.wave.r) ? 1 : 0, picked ? 320 : 380);
       s.edge[n] = toward(s.edge[n] || 0, mine ? 1 : 0, 180);
@@ -653,7 +653,7 @@ export async function createTown(container, {
     if (phase === 'drop') phase = 'down';
     names.forEach((n) => {
       const mine = picked && picked.name === n;
-      s.tile[n] = { y: mine && phase === 'up' ? LIFT : 0, vy: 0, q: 0, vq: 0, grey: picked && !mine && !blooming ? 1 : 0, on: wanted(n), pit: false, sinking: false, coming: false };
+      s.tile[n] = { y: mine && phase === 'up' ? FLOAT : 0, vy: 0, q: 0, vq: 0, grey: picked && !mine && !blooming ? 1 : 0, on: wanted(n), flip: null };
       s.edge[n] = mine ? 1 : 0;
     });
     if (bubble) {
@@ -684,7 +684,6 @@ export async function createTown(container, {
     phase = same ? 'up' : 'wait';
     riseAt = now + (turning ? 270 : 0);
     bubbleAt = now + (turning ? 430 : 160);
-    if (same) tap();
     if (swaps[id]) bring(id);
     go();
     return settled();
@@ -693,15 +692,16 @@ export async function createTown(container, {
   function again() {
     const t = s.tile[picked.name];
     phase = 'up'; blooming = false; kicks = [];
-    if (!t.sinking && !t.pit && !t.coming) { t.vy += 70; t.vq += 1.5; ripple(performance.now(), -26); }
+    if (!t.flip) { t.vy += 70; t.vq += 1.5; ripple(performance.now(), -26); }
     aim();
     go();
   }
-  function tap() {
-    if (gone || !picked || phase !== 'up' || reducedMotion) return;
-    const t = s.tile[picked.name];
-    if (t.vy > -20) { t.vy -= 38; t.vq -= 0.5; }
-    go();
+  // k 0..1: how far the words have come. The more is written, the more the rest goes out of focus.
+  function typed(k) {
+    if (gone || reducedMotion || k === level) return;
+    level = k;
+    aim();
+    if (goal.blur !== s.blur) go();
   }
   function land() {
     if (gone || !picked || (phase !== 'up' && phase !== 'wait')) return;
@@ -785,7 +785,7 @@ export async function createTown(container, {
   later(next);
 
   return {
-    react, tap, land, bloom, reset, setPadding,
+    react, typed, land, bloom, reset, setPadding,
     anchor(id, at) {
       const p = place(id || (picked && picked.id));
       if (!p) return null;
