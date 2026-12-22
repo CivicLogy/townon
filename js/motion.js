@@ -132,7 +132,8 @@ export function createMotion(app) {
       layer.setAttribute('aria-hidden', 'true');
       layer.append(text);
       const a = el.getBoundingClientRect(), b = bar.getBoundingClientRect();
-      layer.style.cssText = `left:${a.left - b.left}px;top:${a.top - b.top}px;width:${a.width}px;height:${a.height}px`;
+      layer.style.cssText = `left:${a.left - b.left}px;top:${a.top - b.top}px;width:${a.width}px`;
+      const line = parseFloat(getComputedStyle(el).lineHeight);
       bar.append(layer);
       bar.classList.add('types');
       const frames = keys(from, to), pace = Math.min(1, 1100 / frames.reduce((n, f) => n + f[1], 0));
@@ -143,6 +144,7 @@ export function createMotion(app) {
         if (i === frames.length) { end(); return; }
         text.textContent = frames[i][0];
         each?.(frames[i][0]);
+        bar.style.setProperty('--lines', Math.max(1, Math.round(layer.clientHeight / line)));   // the field grows with the typing
         layer.scrollTop = layer.scrollHeight;
         timer = setTimeout(next, frames[i++][1] * pace);
       })();

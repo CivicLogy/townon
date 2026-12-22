@@ -13,7 +13,8 @@
   --fs-badge: 16px;
   --fs-label: 18px;
   --fs-button: 20px;
-  --fs-field: 21px;
+  --fs-field: 20px;
+  --line: 26px;         /* one line in the chat field, which grows upwards with its text, up to three lines */
   --fs-sign: 22px;      /* starters, endings, answers */
   --fs-title: 26px;     /* question */
   --fs-home: 30px;
@@ -146,23 +147,24 @@ main { display: contents; }
 .btn-main:active { background: #40474f; }
 .btn-quiet, .chips .btn-quiet { min-height: 48px; padding: 0 4px; background: none; font-size: var(--fs-button); text-decoration: underline; text-underline-offset: 5px; text-decoration-thickness: 2px; }
 
-.ask { align-items: center; padding-right: 10px; border-radius: 38px; background: var(--board); }   /* capsule with a round send button */
-.field, .hint { margin: 9px 0; padding: 0 8px 0 22px; height: 58px; }   /* exactly two lines, so none is cut in half */
+.ask { align-items: flex-end; padding-right: 4px; border-radius: 24px; background: var(--board); }   /* capsule; the round send button keeps its place at the bottom */
+.line { align-items: start; }
+.field, .hint { margin: 11px 0; padding: 0 8px 0 20px; }
+.field { height: calc(var(--lines, 1) * var(--line)); }   /* whole lines, so none is cut in half; --lines: grow() in app.js */
 .field {
   border: 0; border-radius: 0; background: none; color: var(--ink);
-  font: 800 var(--fs-field)/29px var(--font); letter-spacing: -.035em; word-break: keep-all; resize: none; outline: none; caret-color: var(--blue);
+  font: 800 var(--fs-field)/var(--line) var(--font); letter-spacing: -.035em; word-break: keep-all; resize: none; outline: none; caret-color: var(--blue);
   -webkit-appearance: none; appearance: none;
 }
 /* Lies under the field with the same letters, so that the example starts where the cursor stands. */
-.hint { overflow: hidden; font: 800 var(--fs-field)/29px var(--font); letter-spacing: -.035em; white-space: pre-wrap; pointer-events: none; }
-.three .field, .three .hint { height: 87px; }
+.hint { overflow: hidden; font: 800 var(--fs-field)/var(--line) var(--font); letter-spacing: -.035em; white-space: pre-wrap; pointer-events: none; }
 .hint span { visibility: hidden; }
 .hint i { color: #a9afb6; font-style: normal; font-weight: 500; }
-.field:placeholder-shown { line-height: 58px; }   /* one line, in the middle */
 .field::placeholder { color: #8d949b; opacity: 1; font-weight: 500; }
-.send { flex: none; width: 52px; height: 52px; min-height: 0; padding: 0; border-radius: 50%; background: #c3c8ce; color: #fff; }
-.send.ready { background: var(--blue); }
-.send.ready:active { background: #004a92; }
+.send { flex: none; width: 46px; height: 46px; min-height: 0; margin: 1px 0; padding: 0; border: 4px solid transparent; border-radius: 50%; background: #c3c8ce; background-clip: padding-box; color: #fff; }
+.send.ready { background-color: var(--blue); }
+.send.ready:active { background-color: #004a92; }
+.send svg { width: 22px; height: 22px; }
 .send span { display: grid; place-items: center; }
 .btn:focus-visible, .ask:focus-within { outline: 3px solid var(--blue); outline-offset: 2px; }
 .ask:focus-within { outline: none; }
@@ -188,9 +190,9 @@ main { display: contents; }
 /* Like a chat: the AI's box on the left with its tail, the visitor's choices on the right. */
 .panel .step[data-view=question] { align-items: flex-end; }
 .panel .step[data-view=question] .choices { align-items: flex-end; }
-.step .tells { position: relative; align-self: flex-start; display: flex; flex-direction: column; gap: 5px; max-width: 100%; border-radius: 4px 16px 16px 16px; }
-.tells::before { content: ""; position: absolute; left: -8px; top: 0; width: 12px; height: 13px; background: var(--ink); clip-path: polygon(0 0, 100% 0, 100% 100%); }
-.tells small { color: #c9ced4; font-size: var(--fs-badge); font-weight: 500; letter-spacing: -.02em; }
+.step .tells { position: relative; align-self: flex-start; display: flex; flex-direction: column; gap: 5px; max-width: 100%; border-radius: 4px 16px 16px 16px; background: var(--board); color: var(--ink); }
+.tells::before { content: ""; position: absolute; left: -8px; top: 0; width: 12px; height: 13px; background: var(--board); clip-path: polygon(0 0, 100% 0, 100% 100%); }
+.tells small { color: #565d65; font-size: var(--fs-badge); font-weight: 500; letter-spacing: -.02em; }
 .tells small b { display: inline-block; margin-right: 7px; padding: 1px 7px; border-radius: 9px; background: var(--blue); color: #fff; font-weight: 800; letter-spacing: 0; }
 .tells q { quotes: "“" "”"; font-size: 21px; font-weight: 500; text-wrap: balance; }
 .tells #then { font-size: clamp(21px, 5.9vw, 23px); }
@@ -279,8 +281,7 @@ main { display: contents; }
 .ghost .btn.picked { box-shadow: none; }
 .pick { align-self: stretch; cursor: pointer; }
 .pick .send { display: grid; place-items: center; }
-.typed { flex: 1 1 auto; min-width: 0; height: 58px; margin: 9px 0; padding: 0 8px 0 22px; font: 800 var(--fs-field)/58px var(--font); letter-spacing: -.035em; white-space: nowrap; }
-.typed.two { line-height: 29px; white-space: normal; }
+.typed { flex: 1 1 auto; min-width: 0; min-height: var(--line); margin: 11px 0; padding: 0 8px 0 20px; font: 800 var(--fs-field)/var(--line) var(--font); letter-spacing: -.035em; }
 .typed:empty::before { content: attr(data-empty); color: #8d949b; font-weight: 500; }
 .ghost > .typed { margin: 0; border-radius: 28px; background: var(--board); }
 .step .btn-quiet { min-height: 44px; margin: -4px 0; }
@@ -293,16 +294,12 @@ main { display: contents; }
   .choices { gap: 6px; }
   .choices .btn { min-height: 44px; padding-top: 4px; padding-bottom: 5px; }
   [data-view=choose] .title, [data-view=question] .title { padding: 7px 16px 9px; font-size: 22px; }
-  .pick .typed { height: 48px; margin: 4px 0; line-height: 48px; }
-  .pick .typed.two { line-height: 24px; }
-  .pick .send { width: 46px; height: 46px; }
   [data-view=wait] { min-height: 290px; }
 }
 /* Words being typed for the visitor (motion.js): a layer over the field, whose own words stay unseen meanwhile. */
-.ask > .typing { position: absolute; margin: 0; overflow: hidden; white-space: pre-wrap; word-break: keep-all; pointer-events: none; }
+.ask > .typing { position: absolute; margin: 0; height: auto; max-height: calc(3 * var(--line)); overflow: hidden; white-space: pre-wrap; word-break: keep-all; pointer-events: none; }
 .typing:empty::before, .typing.typed::before { content: none; }
-.typing.field, .typing.field:placeholder-shown { line-height: 29px; }
 .typing span::after { content: ""; display: inline-block; width: 2px; height: 1.1em; margin: 0 -2px 0 1px; background: var(--blue); vertical-align: -.2em; }
 .types > .typed:not(.typing), .types .field:not(.typing) { color: transparent; caret-color: transparent; }
 .types .field::placeholder, .types .hint { color: transparent; opacity: 0; }
-.types .send.ready { background: #c3c8ce; }
+.types .send.ready { background-color: #c3c8ce; }

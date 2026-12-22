@@ -120,9 +120,7 @@ const listOf = (name) => $(name === 'choose' ? 'candidates' : 'answers');
 
 function setPick(name, text) {
   const typed = barOf(name).firstElementChild;
-  typed.classList.remove('two');
   typed.textContent = text;
-  typed.classList.toggle('two', typed.scrollWidth > typed.clientWidth);
 }
 
 function clearPick(name) {
@@ -553,22 +551,31 @@ function syncStarts() {
     if (mode === 'endings') drawEndings(begun);
   }
   drawHint(mode === 'endings' ? null : content && starterOf(text));
+  grow();
+}
+
+// The field is one line high and grows upwards with its text, up to three lines; then it scrolls.
+const MAX_LINES = 3;
+function grow() {
+  if ($('ask').classList.contains('types')) return;   // meanwhile the typing sets the height
+  const at = field.scrollTop, set = (n) => $('ask').style.setProperty('--lines', n);
+  set(1);
+  const lines = Math.min(MAX_LINES, Math.round(field.scrollHeight / parseFloat(getComputedStyle(field).lineHeight)));
+  set(Math.max(1, lines));
+  field.scrollTop = field.selectionEnd === field.value.length ? field.scrollHeight : at;   // the line being written stays in view
 }
 
 // After a starter, an example ending stands in grey behind the cursor until the first letter. It is never part of the text.
 function drawHint(starter) {
   hint.hidden = !starter;
-  if (!field.value) $('ask').classList.remove('three');
   if (!starter) return;
-  $('ask').classList.remove('three');
   hint.firstElementChild.textContent = /\s$/.test(field.value) ? field.value : field.value + ' ';
+  const two = 2 * parseFloat(getComputedStyle(hint).lineHeight) + 1;
   const fits = starter.endings.find((e) => {
     hint.lastElementChild.textContent = e.text;
-    return hint.scrollHeight <= hint.clientHeight + 1;
+    return hint.offsetHeight <= two;
   });
-  if (fits || !starter.endings.length) return;
-  hint.lastElementChild.textContent = starter.endings[0].text;
-  $('ask').classList.add('three');               // narrow phone, long starter: a third line, kept while this sentence is written
+  if (!fits && starter.endings.length) hint.lastElementChild.textContent = starter.endings[0].text;
 }
 
 function drawStarters() {
@@ -593,10 +600,7 @@ function write(text) {
   const before = field.value;
   field.value = text;
   typed();
-  const ask = $('ask').classList;
-  ask.remove('three');
-  ask.toggle('three', field.scrollHeight > field.clientHeight + 1);   // narrow phone: a third line, so that every word is seen
-  motion.type(field, before, text, () => { if ($('send').classList.contains('ready')) motion.bounce($('send').firstElementChild, 'scale(1.18)'); }, soften);
+  motion.type(field, before, text, () => { grow(); if ($('send').classList.contains('ready')) motion.bounce($('send').firstElementChild, 'scale(1.18)'); }, soften);
 }
 // The more is written, the more the town around goes out of focus; erasing brings it back.
 const soften = (text) => town.typed(1 - Math.exp(-cleanText(text).length / SOFT_CHARS));
@@ -613,6 +617,8 @@ function drawEndings(starter) {
 }
 $('other').addEventListener('click', () => write(''));
 
+// The whole capsule is the field: a tap beside the line starts writing too.
+$('ask').addEventListener('click', (e) => { if (!e.target.closest('.send') && e.target !== field) field.focus(); });
 // Keep focus in the field until the click arrives, or the closing keyboard moves the button away.
 $('send').addEventListener('mousedown', (e) => e.preventDefault());
 $('ask').addEventListener('submit', (e) => { e.preventDefault(); submit(field.value); });
