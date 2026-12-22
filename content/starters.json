@@ -1,0 +1,118 @@
+{
+ "starters": [
+  {
+   "text": "주말에 시간이 비면",
+   "endings": [
+    {
+     "text": "나무 사이를 걷고 싶어요",
+     "result": {
+      "status": "match",
+      "topic": "park",
+      "candidates": [
+       "park"
+      ],
+      "confidence": null
+     }
+    },
+    {
+     "text": "땀 나게 뛰고 싶어요",
+     "result": {
+      "status": "match",
+      "topic": "sports",
+      "candidates": [
+       "sports"
+      ],
+      "confidence": null
+     }
+    },
+    {
+     "text": "아이랑 그네 타러 가고 싶어요",
+     "result": {
+      "status": "match",
+      "topic": "playground",
+      "candidates": [
+       "playground"
+      ],
+      "confidence": null
+     }
+    }
+   ]
+  },
+  {
+   "text": "우리 동네에 없는 건",
+   "endings": [
+    {
+     "text": "조용히 책 읽을 곳이에요",
+     "result": {
+      "status": "match",
+      "topic": "library",
+      "candidates": [
+       "library"
+      ],
+      "confidence": null
+     }
+    },
+    {
+     "text": "장 보러 갈 시장이에요",
+     "result": {
+      "status": "match",
+      "topic": "market",
+      "candidates": [
+       "market"
+      ],
+      "confidence": null
+     }
+    },
+    {
+     "text": "바다 보며 걷는 길이에요",
+     "result": {
+      "status": "match",
+      "topic": "seaside",
+      "candidates": [
+       "seaside"
+      ],
+      "confidence": null
+     }
+    }
+   ]
+  },
+  {
+   "text": "동네에서 하나만 먼저 고친다면",
+   "endings": [
+    {
+     "text": "차 댈 데 없는 골목이요",
+     "result": {
+      "status": "match",
+      "topic": "parking",
+      "candidates": [
+       "parking"
+      ],
+      "confidence": null
+     }
+    },
+    {
+     "text": "밤에 깜깜한 골목길이요",
+     "result": {
+      "status": "match",
+      "topic": "streetlight",
+      "candidates": [
+       "streetlight"
+      ],
+      "confidence": null
+     }
+    },
+    {
+     "text": "신호 짧은 건널목이요",
+     "result": {
+      "status": "match",
+      "topic": "crosswalk",
+      "candidates": [
+       "crosswalk"
+      ],
+      "confidence": null
+     }
+    }
+   ]
+  }
+ ]
+}

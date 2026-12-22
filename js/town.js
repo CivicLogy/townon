@@ -1,0 +1,809 @@
+// Miniature town on a turntable.
+//
+// createTown(container, options) -> Promise of { react, tap, land, bloom, reset, anchor, anchorTile, setPadding, dispose }
+//   options: assetBase (folder with town/), reducedMotion, bubble (false: the page draws its own),
+//            padding { top, right, bottom, left } in px that other things cover, onFrame() after each drawn frame,
+//            swap (for tests: replaces the list "swap" of town.json)
+//   react(topicId, label)  turns the town, the topic's tile pops up like a block, the rest turns pale and goes out of focus; the newest call wins
+//                          the same topic again does nothing while its tile is up; after land() or bloom() the tile
+//                          pops up again and the rest turns pale and blurred, without a turn or an exchange
+//   tap()                  a letter was typed: a very small bounce of the raised tile
+//   land()                 confirmed: the raised tile drops with a thump and the neighbours jump
+//   bloom()                the card is done: focus and colour return in a wave that starts at the chosen tile
+//   reset()                the tile folds back, the colour returns, then the town turns to the start view
+//   anchor(topicId?, at)   { x, y, visible } in px inside the container: top of the building on the topic's tile, or
+//                          with at = 'front' the corner of the tile nearest to the viewer; both follow the tile
+//   anchorTile(name, at)   the same for a tile by its name in town.json (villa, home, sea ...), whatever stands there
+//   setPadding(padding)    glides to the new free area
+// Topics listed in town.json under "swap": { topicId: { tile, cell, top } } exchange the whole tile that stands in the
+// cell: the old one sinks into the ground, the new one shoots up. Its files load in the background after the start
+// view, or at once when its topic is chosen; it is in graphics memory only while it is needed. Until it is there,
+// and for all other topics, the tile that stands there is raised. A tile of the town itself can be named too: it then
+// stands in the cell a second time and costs no download and almost no memory.
+// tap, land and bloom do nothing while no topic is shown. With reducedMotion everything only fades.
+//
+// Tiles come from _작업/타일/도구/bake_tile.py: town/<name>.bin (shape), <name>.webp (colour with light) and town.json.
+// Light is part of the pictures, so shadows turn with the board, as on a real model.
+
+// Tile of each topic.
+const TILE = {
+  streetlight: 'villa', crosswalk: 'crossroads', bench: 'home', trash: 'shops', bus: 'apartment',
+  park: 'park', parking: 'factory', playground: 'apartment', library: 'shops', sports: 'factory', market: 'market', seaside: 'sea',
+};
+// Topics whose bubble stands higher (m), because it would cover the middle of the tile.
+const OVER = { crosswalk: 7 };
+const LIFT = 15;                                 // m, height of the raised tile
+const RISE = [13, 0.45], FOLD = [19, 0.9];   // springs: speed (1/s), damping (1 = no overshoot)
+const TURN = [11.5, 0.78], SQUASH = [21, 0.32];
+const FALL = 850;                                // m/s2, for the thump
+const SINK = 1000;                               // m/s2, old building going into the ground
+const WAVE = 150;                                // m/s, colour coming back
+const BLUE = 0x005eb8;
+const BLUR = 30;                                 // blur in px per unit of depth difference, only while a topic is shown
+const MAX_BLUR = 9;                              // px
+const QUARTER = Math.PI / 2;
+
+const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
+const pop = (x) => { const y = x - 1; return 1 + 2.4 * y * y * y + 1.4 * y * y; };
+
+const EL = 36 * Math.PI / 180, C = Math.SQRT1_2, SE = Math.sin(EL), CE = Math.cos(EL);
+// World metres -> metres on the picture plane, and depth 0..1 as the depth buffer stores it.
+const across = (x, z) => (x - z) * C;
+const upward = (x, y, z) => y * CE - (x + z) * C * SE;
+const NEAR = 300, FAR = 720, DIST = 500;
+const depthOf = (x, y, z) => (DIST - ((x + z) * C * CE + y * SE) - NEAR) / (FAR - NEAR);
+const spin = (x, z, a) => [x * Math.cos(a) + z * Math.sin(a), z * Math.cos(a) - x * Math.sin(a)];
+
+const loadImage = (src) => new Promise((ok, fail) => {
+  const im = new Image();
+  im.onload = () => ok(im);
+  im.onerror = () => fail(new Error('image ' + src));
+  im.src = src;
+});
+const get = async (url, kind) => {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(r.status + ' ' + url);
+  return r[kind]();
+};
+
+/* ---------- drawing with WebGL ---------- */
+
+async function createScene(root, base, plan) {
+  const T = await import('../assets/three.module.min.js');
+  const canvas = document.createElement('canvas');
+  canvas.style.cssText = 'position:absolute;left:0;top:0;display:block';
+  const attrs = { alpha: true, antialias: false, premultipliedAlpha: true, stencil: false };
+  const gl = canvas.getContext('webgl2', attrs);
+  if (!gl) throw new Error('no WebGL2');
+  const names = Object.keys(plan.tiles);
+  const [bins, pics, groundPic] = await Promise.all([
+    Promise.all(names.map((n) => get(`${base}${n}.bin`, 'arrayBuffer'))),
+    Promise.all(names.map((n) => loadImage(`${base}${n}.webp`))),
+    loadImage(`${base}ground.webp`),
+  ]);
+
+  const renderer = new T.WebGLRenderer({ canvas, context: gl, ...attrs });
+  renderer.setClearColor(0x000000, 0);
+  const scene = new T.Scene(), board = new T.Group();
+  scene.add(board);
+  const cam = new T.OrthographicCamera(-1, 1, 1, -1, NEAR, FAR);
+  const trash = [];
+  const texture = (im) => {
+    const t = new T.Texture(im);
+    t.anisotropy = 4; t.needsUpdate = true; trash.push(t);
+    return t;
+  };
+
+  // Calm picture: softened contrast; the tile pictures are small on purpose, so that tiny details do not flicker.
+  // Colour leaves a tile by its own amount (grey); the wave (centre x, z and radius) brings it back.
+  const wave = { value: new T.Vector3() };
+  // With cut, nothing is drawn below the ground: for a building that sinks or comes up.
+  const greying = (m, [x, z], grey, cut) => {
+    m.customProgramCacheKey = () => (cut ? 'cut' : 'whole');
+    m.onBeforeCompile = (sh) => {
+      Object.assign(sh.uniforms, { grey, wave, at: { value: new T.Vector2(x, z) } });
+      sh.vertexShader = (cut ? 'varying float high;' : '') + 'varying vec2 spot;uniform vec2 at;\n' + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nspot=position.xz+at;' + (cut ? 'high=(modelMatrix*vec4(transformed,1.)).y;' : ''));
+      sh.fragmentShader = (cut ? 'varying float high;' : '') + 'varying vec2 spot;uniform float grey;uniform vec3 wave;\n' + sh.fragmentShader.replace('#include <dithering_fragment>', (cut ? 'if(high<0.)discard;' : '') + `
+        float g=grey*(wave.z>0.?smoothstep(wave.z-14.,wave.z,distance(spot,wave.xy)):1.);
+        vec3 rgb=mix(vec3(.84,.83,.81),gl_FragColor.rgb,.74);
+        float l=dot(rgb,vec3(.3,.59,.11));
+        gl_FragColor.rgb=mix(rgb,mix(vec3(l),rgb,.75)*.45+.49,g);  // paler, still its own colour`);
+    };
+    return m;
+  };
+
+  const blocks = {};
+  // One tile in cell n: its shape with two materials, whole and cut off at the ground.
+  function build(n, bin, pic) {
+    const [count, indices] = new Uint32Array(bin, 0, 2);
+    const q = new Int16Array(bin, 8, count * 4);
+    const p = new Float32Array(count * 3);
+    for (let i = 0; i < count; i++) for (let j = 0; j < 3; j++) p[i * 3 + j] = q[i * 4 + j] / 200;
+    const g = new T.BufferGeometry();
+    g.setAttribute('position', new T.BufferAttribute(p, 3));
+    g.setAttribute('uv', new T.BufferAttribute(new Uint16Array(bin, 8 + count * 8, count * 2), 2, true));
+    g.setIndex(new T.BufferAttribute(new (count > 65535 ? Uint32Array : Uint16Array)(bin, 8 + count * 12, indices), 1));
+    const map = new T.Texture(pic);
+    map.anisotropy = 4; map.needsUpdate = true;
+    return { ...stand(n, g, map), p, dispose() { this.leave(); g.dispose(); map.dispose(); } };
+  }
+  // The same shape and picture can stand in several cells.
+  function stand(n, g, map) {
+    const { pos } = plan.tiles[n], { group, grey } = blocks[n];
+    const [whole, cut] = [false, true].map((c) => greying(new T.MeshBasicMaterial({ map }), pos, grey, c));
+    const mesh = new T.Mesh(g, whole);
+    group.add(mesh);
+    const leave = () => { group.remove(mesh); whole.dispose(); cut.dispose(); };
+    return { g, map, mesh, whole, cut, leave, dispose: leave };
+  }
+  const extra = {};                              // tiles that take the place of another one, by topic
+  const shapes = names.map((n, k) => {
+    const { pos } = plan.tiles[n], group = new T.Group();
+    group.position.set(pos[0], 0, pos[1]);
+    board.add(group);
+    blocks[n] = { group, grey: { value: 0 } };
+    const own = blocks[n].own = build(n, bins[k], pics[k]);
+    trash.push(own);
+    return { pos, p: own.p };
+  });
+
+  { // Soft shadow of the town on the table.
+    const { y, half } = plan.ground;
+    const g = new T.PlaneGeometry(half * 2, half * 2);
+    const m = new T.MeshBasicMaterial({ map: texture(groundPic), transparent: true });
+    const mesh = new T.Mesh(g, m);
+    mesh.rotation.x = -Math.PI / 2; mesh.position.y = y;
+    trash.push(g, m);
+    board.add(mesh);
+  }
+
+  // Sides of the block under each tile, as tall as the tile is raised.
+  {
+    const g = new T.BoxGeometry(plan.cell - 0.1, 1, plan.cell - 0.1);
+    // Six faces: +x, -x, top, bottom, +z, -z; neighbours differ, so the corner shows from every side.
+    const m = [0xd6d1c8, 0xa9a59e, 0xc9c5bd, 0, 0xb9b4ac, 0xbdb8b0].map((color) => new T.MeshBasicMaterial({ color }));
+    const slab = new T.BoxGeometry(plan.cell - 0.3, 1.7, plan.cell - 0.3);
+    trash.push(g, slab, ...m);
+    names.forEach((n) => {
+      const side = blocks[n].side = new T.Mesh(g, m);
+      side.visible = false;
+      blocks[n].group.add(side);
+      // Bare ground of the cell while one building goes and the next comes.
+      const own = m.map((x) => greying(x.clone(), plan.tiles[n].pos, blocks[n].grey, false));
+      trash.push(...own);
+      const bare = blocks[n].bare = new T.Mesh(slab, own);
+      bare.visible = false;
+      blocks[n].group.add(bare);
+    });
+  }
+
+  // Blue edge of each tile, shown when the tile is selected.
+  const edges = {};
+  {
+    const w = 2, h = 2.3, s = plan.cell;
+    const a = new T.BoxGeometry(s + 0.1, h, w), b = new T.BoxGeometry(w, h, s + 0.1);
+    trash.push(a, b);
+    names.forEach((n) => {
+      const m = new T.MeshBasicMaterial({ color: BLUE, transparent: true }), group = new T.Group();
+      [[a, 0, 1], [a, 0, -1], [b, 1, 0], [b, -1, 0]].forEach(([g, x, z]) => {
+        const e = new T.Mesh(g, m), r = (s - w) / 2 + 0.05;
+        e.position.set(x * r, 0.55 - h / 2, z * r);
+        group.add(e);
+      });
+      group.visible = false;
+      trash.push(m);
+      blocks[n].group.add(group);
+      edges[n] = { group, m };
+    });
+  }
+
+  // Focus blur: gathers neighbours by their own blur size, so sharp things keep clean edges.
+  const target = new T.WebGLRenderTarget(4, 4, { minFilter: T.LinearMipmapLinearFilter, magFilter: T.LinearFilter, generateMipmaps: true });
+  target.depthTexture = new T.DepthTexture(4, 4, T.UnsignedIntType);
+  const u = {
+    pic: { value: target.texture }, dep: { value: target.depthTexture }, px: { value: new T.Vector2() },
+    focus: { value: 0 }, keep: { value: 0 }, power: { value: 0 }, most: { value: 1 }, count: { value: 32 }, step0: { value: 0 },
+    wave, ax: { value: new T.Vector4() }, az: { value: new T.Vector4() },
+  };
+  const blurMat = new T.ShaderMaterial({
+    uniforms: u, depthTest: false, depthWrite: false, blending: T.NoBlending,
+    vertexShader: 'varying vec2 w;void main(){w=uv;gl_Position=vec4(position.xy,0.,1.);}',
+    fragmentShader: `
+      precision highp float;
+      varying vec2 w; uniform sampler2D pic; uniform highp sampler2D dep;
+      uniform vec2 px; uniform float focus, keep, power, most, step0; uniform int count;
+      uniform vec3 wave; uniform vec4 ax, az;      // ax, az: picture position and depth -> x and z on the board
+      float size(float z, vec2 p){
+        float s=min(max(abs(min(z,.93)-focus)-keep,0.)*power, most);
+        if(wave.z>0.){ vec4 q=vec4(p,z,1.); s*=smoothstep(wave.z-14.,wave.z+10.,distance(vec2(dot(ax,q),dot(az,q)),wave.xy)); }
+        return s;
+      }
+      void main(){
+        float z=texture2D(dep,w).r, k=size(z,w), n=1.; vec4 a=textureLod(pic,w,0.);
+        for(int i=0;i<96;i++){
+          if(i>=count) break;
+          float R=most*sqrt((float(i)+.6)/float(count)), A=float(i)*2.39996;
+          vec2 o=w+vec2(cos(A),sin(A))*px*R;
+          float zz=texture2D(dep,o).r, m=size(zz,o);
+          if(zz>z) m=min(m,k*2.);
+          float x=smoothstep(R-.7,R+.7,m);
+          a+=mix(a/n,textureLod(pic,o,step0*smoothstep(1.,4.,m)),x); n+=1.;
+        }
+        gl_FragColor=a/n;
+      }`,
+  });
+  const quad = new T.PlaneGeometry(2, 2), flat = new T.Scene(), flatCam = new T.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+  flat.add(new T.Mesh(quad, blurMat));
+  trash.push(quad, blurMat, target, target.depthTexture);
+
+  let w = 0, h = 0, ratio = 0, rest = null;
+  const dir = new T.Vector3(C * CE, SE, C * CE), right = new T.Vector3(C, 0, -C), up = new T.Vector3(-C * SE, CE, -C * SE);
+  cam.quaternion.setFromRotationMatrix(new T.Matrix4().makeBasis(right, up, dir));
+  const rim = plan.cell * 1.5, near = depthOf(rim, 5, rim), far = depthOf(-rim, 0, -rim);
+  root.prepend(canvas);
+  { const { mesh, whole, cut } = blocks[names[0]].own; mesh.material = cut; renderer.compile(scene, cam); mesh.material = whole; }  // no pause at the first exchange
+
+  return {
+    canvas, shapes,
+    // Puts a replacement tile into graphics memory, or takes it out again.
+    add(id, { bin, pic }, n) { extra[id] = build(n, bin, pic); extra[id].mesh.visible = false; renderer.initTexture(extra[id].map); },
+    // A tile of the town once more in cell n, turned the way that cell looks out.
+    again(id, name, n) {
+      const { g, map } = blocks[name].own;
+      extra[id] = stand(n, g, map);
+      extra[id].mesh.visible = false;
+      extra[id].mesh.rotation.y = (plan.tiles[n].turn - plan.tiles[name].turn) * QUARTER;
+    },
+    remove(id) { if (extra[id]) { extra[id].dispose(); delete extra[id]; } },
+    draw(s) {
+      const dpr = window.devicePixelRatio || 1;
+      // Fewer pixels while moving, full detail for the picture that stays.
+      const want = s.moving ? Math.min(dpr, s.slow ? 1 : 1.5) : Math.min(dpr, 3, Math.sqrt(2.4e6 / (s.w * s.h)));
+      if (w !== s.w || h !== s.h || ratio !== want || rest === s.moving) {
+        w = s.w; h = s.h; ratio = want; rest = !s.moving;
+        renderer.setPixelRatio(ratio);
+        renderer.setSize(w, h);
+        // The still picture is drawn larger and scaled down, which smooths the edges.
+        const more = s.moving ? 1 : clamp(Math.sqrt(3.5e6 / (canvas.width * canvas.height)), 1, 2);
+        target.setSize(Math.round(canvas.width * more), Math.round(canvas.height * more));
+        u.px.value.set(1 / canvas.width, 1 / canvas.height);
+      }
+      const hw = s.half, hh = hw * h / w;
+      cam.left = -hw; cam.right = hw; cam.top = hh; cam.bottom = -hh;
+      cam.position.set(0, 0, 0).addScaledVector(right, s.u).addScaledVector(up, s.v).addScaledVector(dir, DIST);
+      cam.updateProjectionMatrix();
+      board.rotation.y = s.yaw;
+      for (const n in edges) { const k = s.edge[n] || 0; edges[n].group.visible = k > 0.01; edges[n].m.opacity = k; }
+      wave.value.set(s.wave.x, s.wave.z, s.wave.r);
+      for (const n in blocks) {
+        const { group, own, side, bare, grey } = blocks[n], { y, q, on, pit } = s.tile[n];
+        const it = (on && extra[on]) || own, low = pit && y < 0;
+        if (blocks[n].it !== it) { if (blocks[n].it) blocks[n].it.mesh.visible = false; it.mesh.visible = true; blocks[n].it = it; }
+        group.position.y = y; it.mesh.scale.y = 1 + q;
+        it.mesh.material = low ? it.cut : it.whole;
+        bare.visible = low; bare.position.y = -0.87 - y;
+        edges[n].group.position.y = low ? Math.max(0, -y) : 0;
+        grey.value = s.tile[n].grey;
+        side.visible = y > 0.05;
+        if (side.visible) { side.scale.y = y; side.position.y = -1.7 - y / 2; }
+      }
+      // Nothing is blurred: while moving the town is drawn straight to the screen, at rest it is only scaled down.
+      const sharp = s.blur < 0.2;
+      if (sharp && s.moving) { renderer.setRenderTarget(null); renderer.render(scene, cam); return; }
+      if (s.wave.r) {
+        const cos = Math.cos(s.yaw), sin = Math.sin(s.yaw), far0 = DIST - NEAR, deep = FAR - NEAR;
+        // World x and z of a point on the picture: middle, then per picture width, height and depth; then turned back.
+        const X = [2 * hw * C, -2 * hh * C * SE, -deep * C * CE, 0], Z = [-2 * hw * C, -2 * hh * C * SE, -deep * C * CE, 0];
+        X[3] = (s.u - hw) * C - (s.v - hh) * C * SE + far0 * C * CE;
+        Z[3] = -(s.u - hw) * C - (s.v - hh) * C * SE + far0 * C * CE;
+        u.ax.value.fromArray(X.map((x, i) => x * cos - Z[i] * sin));
+        u.az.value.fromArray(Z.map((z, i) => z * cos + X[i] * sin));
+      }
+      u.focus.value = s.focus; u.keep.value = s.keep;
+      u.power.value = s.blur * ratio;
+      // Look only as far as the largest blur in this view: the samples then lie closer together.
+      const reach = Math.max(s.focus - near, far - s.focus) - s.keep;
+      u.most.value = clamp(reach * s.blur, 1, MAX_BLUR) * ratio;
+      u.count.value = sharp ? 0 : s.moving ? 28 : 96;
+      // Samples read a copy of the picture reduced to about the distance between them, so no grid shows.
+      u.step0.value = Math.max(0, Math.log2(1.4 * u.most.value / Math.sqrt(u.count.value || 1) * target.width / canvas.width));
+      renderer.setRenderTarget(target);
+      renderer.clear();
+      renderer.render(scene, cam);
+      renderer.setRenderTarget(null);
+      renderer.render(flat, flatCam);
+    },
+    dispose() {
+      for (const id in extra) extra[id].dispose();
+      trash.forEach((t) => t.dispose());
+      renderer.dispose();
+      const lose = gl.getExtension('WEBGL_lose_context');
+      if (lose) lose.loseContext();
+      canvas.remove();
+    },
+  };
+}
+
+/* ---------- drawing without WebGL: four still pictures, one per quarter turn ---------- */
+
+async function createStill(root, base, plan) {
+  const pics = await Promise.all([0, 1, 2, 3].map((k) => loadImage(`${base}still${k}.webp`)));
+  pics.forEach((im) => { im.alt = ''; im.style.cssText = 'position:absolute;left:0;top:0;max-width:none;transition:opacity .2s'; });
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.style.cssText = 'position:absolute;left:0;top:0;width:100%;height:100%';
+  const line = document.createElementNS(svg.namespaceURI, 'polygon');
+  line.setAttribute('fill', 'none');
+  line.setAttribute('stroke', '#005eb8');
+  line.setAttribute('stroke-linejoin', 'round');
+  svg.append(line);
+  root.prepend(...pics, svg);
+  return {
+    draw(s) {
+      const k = s.w / 2 / s.half, turn = Math.round(s.yaw / QUARTER);
+      const X = (a) => s.w / 2 + (a - s.u) * k, Y = (b) => s.h / 2 - (b - s.v) * k;
+      pics.forEach((im, i) => {
+        const [u0, u1, , v1] = plan.still[i];
+        im.style.width = (u1 - u0) * k + 'px';
+        im.style.transform = `translate(${X(u0)}px,${Y(v1)}px)`;
+        im.style.opacity = i === ((turn % 4) + 4) % 4 ? 1 : 0;
+      });
+      const n = Object.keys(s.edge).sort((a, b) => s.edge[b] - s.edge[a])[0];
+      line.style.opacity = n ? s.edge[n] : 0;
+      if (!n) return;
+      const r = plan.cell / 2 - 0.8, [x, z] = plan.tiles[n].pos;
+      line.setAttribute('stroke-width', 2 * k);
+      line.setAttribute('points', [[-r, -r], [r, -r], [r, r], [-r, r]].map(([a, b]) => {
+        const [p, q] = spin(x + a, z + b, turn * QUARTER);
+        return X(across(p, q)) + ',' + Y(upward(p, 0.3, q));
+      }).join(' '));
+    },
+    dispose() { pics.forEach((im) => im.remove()); svg.remove(); },
+  };
+}
+
+/* ---------- speech bubble ---------- */
+
+function createBubble(root) {
+  const el = document.createElement('div');
+  el.setAttribute('aria-hidden', 'true');
+  el.style.cssText = 'position:absolute;left:0;top:0;opacity:0;pointer-events:none;will-change:transform';
+  const text = document.createElement('div');
+  text.style.cssText = 'box-sizing:border-box;padding:13px 22px 14px;border-radius:18px;background:#005eb8;color:#fff;'
+    + 'font-size:var(--fs-bubble,26px);font-weight:800;line-height:1.25;letter-spacing:-.02em;white-space:nowrap;'
+    + 'text-align:center;box-shadow:0 8px 20px rgba(0,50,110,.24)';
+  const tail = document.createElement('div');
+  tail.style.cssText = 'position:absolute;top:100%;margin:-1px 0 0 -12px;border:12px solid transparent;border-top:15px solid #005eb8;border-bottom:0';
+  el.append(text, tail);
+  root.append(el);
+  let w = 0, h = 0;
+  return {
+    set(label, room) {
+      text.textContent = label;
+      text.style.whiteSpace = 'nowrap';
+      text.style.maxWidth = room - 20 + 'px';
+      if (text.scrollWidth > room - 20) text.style.whiteSpace = 'normal';
+      w = el.offsetWidth; h = el.offsetHeight;
+    },
+    get height() { return h + 15; },
+    place(x, y, k, room, top) {
+      const left = clamp(x - w / 2, 10, Math.max(10, room - w - 10));
+      const at = clamp(x - left, 30, w - 30);
+      tail.style.left = at + 'px';
+      el.style.transformOrigin = `${at}px ${h + 15}px`;
+      el.style.transform = `translate(${left}px,${Math.max(top + 6, y - h - 15)}px) scale(${k > 0 ? 0.6 + 0.4 * pop(k) : 0.6})`;
+      el.style.opacity = clamp(k * 3, 0, 1);
+    },
+  };
+}
+
+/* ---------- town ---------- */
+
+export async function createTown(container, {
+  assetBase = 'assets/', reducedMotion = false, bubble: ownBubble = true, padding = {}, onFrame = null, swap = null,
+} = {}) {
+  const base = assetBase.replace(/\/?$/, '/') + 'town/';
+  const plan = await get(`${base}town.json`, 'json');
+
+  const root = document.createElement('div');
+  root.style.cssText = 'position:absolute;inset:0;overflow:hidden';
+  if (getComputedStyle(container).position === 'static') container.style.position = 'relative';
+  container.append(root);
+
+  let scene = null, still = null, gone = false;
+  try {
+    scene = await createScene(root, base, plan);
+  } catch (e) {
+    console.info('town: still pictures are used (' + e.message + ')');
+    try { still = await createStill(root, base, plan); } catch (e2) { root.remove(); throw e2; }
+  }
+  const bubble = ownBubble ? createBubble(root) : null;
+
+  // Size of the whole town on the picture plane for each quarter turn.
+  const sides = [0, 1, 2, 3].map((k) => {
+    const b = { u0: 1e9, u1: -1e9, v0: 1e9, v1: -1e9 };
+    const add = (x, y, z) => {
+      const [p, q] = spin(x, z, k * QUARTER), a = across(p, q), c = upward(p, y, q);
+      b.u0 = Math.min(b.u0, a); b.u1 = Math.max(b.u1, a); b.v0 = Math.min(b.v0, c); b.v1 = Math.max(b.v1, c);
+    };
+    if (scene) scene.shapes.forEach(({ pos, p }) => { for (let i = 0; i < p.length; i += 3) add(pos[0] + p[i], p[i + 1], pos[1] + p[i + 2]); });
+    else Object.values(plan.tiles).forEach(({ pos: [x, z], top }) => [-1, 1].forEach((i) => [-1, 1].forEach((j) => { add(x + i * 20.5, -1.7, z + j * 20.5); add(x + i * 9, top, z + j * 9); })));
+    return b;
+  });
+  const wide = Math.max(...sides.map((b) => b.u1 - b.u0)), tall = Math.max(...sides.map((b) => b.v1 - b.v0));
+
+  const names = Object.keys(plan.tiles), swaps = still ? {} : swap || plan.swap || {};
+  function cell(name, over = 0) {
+    const tile = Object.hasOwn(plan.tiles, name) ? plan.tiles[name] : null;
+    return tile && { name, tile, x: tile.pos[0], z: tile.pos[1], over };
+  }
+  const place = (id) => cell(swaps[id] ? swaps[id].cell : TILE[id], OVER[id]);
+
+  const free = { top: 0, right: 0, bottom: 0, left: 0, ...padding };
+  const size = () => ({ w: Math.max(1, root.clientWidth), h: Math.max(1, root.clientHeight) });
+  // What is drawn now. Every value moves from where it is, so a new request never causes a jump.
+  const s = { ...size(), edge: {}, tile: {}, wave: { x: 0, z: 0, r: 0 }, moving: false, slow: false };
+  // Each tile: height y, stretch q, their speeds, amount of grey.
+  // on: topic whose tile stands here instead of the town's own (null: own); pit: an exchange is under way.
+  names.forEach((n) => { s.tile[n] = { y: 0, vy: 0, q: 0, vq: 0, grey: 0, on: null, pit: false, sinking: false, coming: false }; });
+  const topOf = (n) => { const { on } = s.tile[n]; return on ? swaps[on].top || plan.tiles[swaps[on].tile].top : plan.tiles[n].top; };
+  const goal = { yaw: 0 }, speed = {};
+  // phase of the chosen tile: wait (the town turns) -> up -> drop -> down
+  let picked = null, phase = '', blooming = false, label = '', said = '', bubbleK = 0, riseAt = 0, bubbleAt = 0, turnAt = 0;
+  let kicks = [];                                // pushes to tiles that come a little later: { at, n, vy, vq }
+
+  // Files of the replacement tiles. They stay in memory packed; the unpacked picture lives only while it is used.
+  const files = {}, live = {}, own = (id) => !!plan.tiles[swaps[id].tile];
+  const fetchTile = (id) => files[id] || (files[id] = Promise.all([
+    get(`${base}${swaps[id].tile}.bin`, 'arrayBuffer'), get(`${base}${swaps[id].tile}.webp`, 'blob'),
+  ]).catch((e) => { delete files[id]; throw e; }));
+  async function bring(id) {                     // chosen: into graphics memory as soon as possible
+    if (live[id]) return;
+    if (own(id)) { scene.again(id, swaps[id].tile, swaps[id].cell); live[id] = 'ready'; return; }
+    live[id] = 'loading';
+    let url = '';
+    try {
+      const [bin, blob] = await fetchTile(id);
+      url = URL.createObjectURL(blob);
+      const pic = await loadImage(url);
+      await pic.decode();
+      if (gone || !picked || picked.id !== id) { delete live[id]; return; }
+      scene.add(id, { bin, pic }, swaps[id].cell);
+      live[id] = 'ready';
+      if (reducedMotion || !raf) go();
+    } catch (e) {
+      delete live[id];
+      console.info('town: the tile stays (' + e.message + ')');
+    } finally { URL.revokeObjectURL(url); }
+  }
+  function release() {                           // whatever is neither seen nor wanted leaves graphics memory
+    for (const id in live) {
+      if (live[id] === 'ready' && s.tile[swaps[id].cell].on !== id && !(picked && picked.id === id)) { scene.remove(id); delete live[id]; }
+    }
+  }
+  // Which tile should stand in cell n now.
+  const wanted = (n) => {
+    if (!picked || picked.name !== n || phase === 'wait') return picked && picked.name === n ? s.tile[n].on : null;
+    if (!swaps[picked.id]) return null;
+    return live[picked.id] === 'ready' ? picked.id : s.tile[n].on;
+  };
+
+  // Quarter turn that brings the topic's tile to the front with the lowest buildings before it; then the shortest way.
+  function bestYaw(p) {
+    const now = Math.round(goal.yaw / QUARTER), list = [];
+    for (let k = -2; k <= 2; k++) {
+      const yaw = (now + k) * QUARTER, [x, z] = spin(p.x, p.z, yaw);
+      let hidden = 0;
+      names.forEach((n) => {
+        const [a, b] = spin(...plan.tiles[n].pos, yaw), before = (a + b - x - z) / plan.cell;
+        if (before > 0.5 && Math.abs(across(a - x, b - z)) < plan.cell) hidden += topOf(n) / before;
+      });
+      list.push({ yaw, front: Math.round((x + z) / plan.cell), hidden: Math.round(hidden), way: Math.abs(yaw - s.yaw) });
+    }
+    return list.sort((a, b) => b.front - a.front || a.hidden - b.hidden || a.way - b.way)[0].yaw;
+  }
+  function aim() {
+    const k = ((Math.round(goal.yaw / QUARTER) % 4) + 4) % 4, b = sides[k];
+    const fw = Math.max(60, s.w - free.left - free.right), fh = Math.max(60, s.h - free.top - free.bottom);
+    const scale = Math.min((fw - 8) / wide, (fh - 8) / tall);
+    goal.half = s.w / 2 / scale;
+    goal.u = (b.u0 + b.u1) / 2 + (s.w / 2 - free.left - fw / 2) / scale;
+    goal.v = (b.v0 + b.v1) / 2 + (free.top + fh / 2 - s.h / 2) / scale;
+    const [x, z] = picked ? spin(picked.x, picked.z, goal.yaw) : [0, 0];
+    goal.focus = depthOf(x, picked ? 12 : 5, z);
+    goal.keep = picked ? 0.06 : 0.02;
+    goal.blur = picked && !(blooming && !s.wave.r) ? BLUR : 0;  // the wave itself takes the blur away
+  }
+  const KEYS = ['yaw', 'half', 'u', 'v', 'focus', 'keep', 'blur'];
+  const NEAR_ENOUGH = { yaw: 0.002, half: 0.05, u: 0.05, v: 0.05, focus: 0.0005, keep: 0.0005, blur: 0.1 };
+
+  function where(p, front) {
+    const k = s.w / 2 / s.half, [x, z] = spin(p.x, p.z, s.yaw), lift = still ? 0 : s.tile[p.name].y;
+    const high = front ? (still || !s.tile[p.name].pit ? lift : Math.max(0, lift)) : Math.max(2, lift + topOf(p.name) + 0.5 + p.over);
+    const r = front ? plan.cell / 2 * Math.max(Math.abs(Math.cos(s.yaw)), Math.abs(Math.sin(s.yaw))) : 0;
+    const X = s.w / 2 + (across(x, z) - s.u) * k;
+    const Y = s.h / 2 - (upward(x + r, high, z + r) - s.v) * k;
+    return { x: X, y: Y, visible: X >= 0 && X <= s.w && Y >= 0 && Y <= s.h };
+  }
+  function draw() {
+    if (gone) return;
+    (still || scene).draw(s);
+    if (bubble) {
+      const p = said && place(said);
+      if (p) { const { x, y } = where(p); bubble.place(x, y - 2, bubbleK, s.w, free.top); }
+    }
+    if (onFrame) onFrame();
+  }
+
+  let raf = 0, last = 0, frames = 0, spent = 0, waiting = [];
+  const finish = () => { const list = waiting; waiting = []; list.forEach((f) => f()); };
+
+  // Spring towards a goal in small equal steps, so that it feels the same at every frame rate.
+  function spring(o, key, vel, want, [f, damp], dt, small) {
+    const n = Math.ceil(dt / 4), h = dt / n / 1000;
+    for (let i = 0; i < n; i++) {
+      o[vel] = (o[vel] || 0) + (f * f * (want - o[key]) - 2 * damp * f * (o[vel] || 0)) * h;
+      o[key] += o[vel] * h;
+    }
+    if (Math.abs(o[key] - want) < small && Math.abs(o[vel]) < small * 12) { o[key] = want; o[vel] = 0; return false; }
+    return true;
+  }
+  // Pushes the other tiles, the nearest first.
+  function ripple(now, vy) {
+    names.forEach((n) => {
+      if (n === picked.name) return;
+      const [x, z] = plan.tiles[n].pos, far = Math.hypot(x - picked.x, z - picked.z) / plan.cell;
+      kicks.push({ at: now + far * 45, n, vy: vy / far, vq: 0 });
+    });
+  }
+
+  // One step of dt ms. Returns true while something still moves.
+  function step(now, dt) {
+    let busy = false;
+    const toward = (x, want, ms) => {
+      if (x === want) return x;
+      busy = true;
+      return x < want ? Math.min(want, x + dt / ms) : Math.max(want, x - dt / ms);
+    };
+    const f = 11.5, e = Math.exp(-f * dt / 1000);  // follows its goal without overshooting, about 0.55 s
+    if (now < turnAt) busy = true;
+    else KEYS.forEach((key) => {
+      if (key === 'yaw') { speed.pos = s.yaw; busy = spring(speed, 'pos', 'yaw', goal.yaw, TURN, dt, 0.002) || busy; s.yaw = speed.pos; return; }
+      const d = s[key] - goal[key], v = speed[key] || 0;
+      if (Math.abs(d) < NEAR_ENOUGH[key] && Math.abs(v) < NEAR_ENOUGH[key] * 10) { s[key] = goal[key]; speed[key] = 0; return; }
+      const c = v + f * d;
+      s[key] = goal[key] + (d + c * dt / 1000) * e;
+      speed[key] = (v - f * c * dt / 1000) * e;
+      busy = true;
+    });
+
+    if (phase === 'wait') {
+      busy = true;
+      if (now >= riseAt) { phase = 'up'; if (wanted(picked.name) === s.tile[picked.name].on) { const t = s.tile[picked.name]; t.vy += 70; t.vq += 1.5; ripple(now, -26); } }
+    }
+    kicks = kicks.filter((k) => {
+      if (now < k.at) return true;
+      const t = s.tile[k.n]; t.vy += k.vy; t.vq += k.vq;
+      return false;
+    });
+    if (kicks.length) busy = true;
+    names.forEach((n) => {
+      const t = s.tile[n], mine = picked && picked.name === n;
+      if (!t.sinking && wanted(n) !== t.on) { t.sinking = t.pit = true; t.vy = Math.min(t.vy, 0); }
+      if (t.sinking) {
+        busy = true;
+        t.vy -= SINK * dt / 1000; t.y += t.vy * dt / 1000;
+        if (t.y < -topOf(n) - 2) {               // out of sight: the next building starts below the ground
+          t.on = wanted(n); t.sinking = false; t.coming = true;
+          t.y = -topOf(n) - 2;
+        }
+      } else if (t.pit) {                        // up to the ground, and from there exactly like a tile that pops up
+        busy = true;
+        const up = mine && phase !== 'down', v = up ? 70 : 24;
+        t.vy = v - t.y * 4.5; t.y += t.vy * dt / 1000;
+        if (t.y >= 0) { t.y = 0; t.vy = v; t.pit = false; if (up) { t.vq += 1.5; ripple(now, -26); } }
+      } else if (mine && phase === 'drop' && !t.coming) {
+        busy = true;
+        t.vy -= FALL * dt / 1000; t.y += t.vy * dt / 1000;
+        if (t.y <= 0) { t.y = 0; phase = 'down'; t.vy = 32; t.vq -= 2.6; ripple(now, 44); }
+      } else busy = spring(t, 'y', 'vy', mine && (phase === 'up' || (phase === 'drop' && t.coming)) ? LIFT : 0, mine || Math.abs(t.y) < 4 ? RISE : FOLD, dt, 0.04) || busy;
+      if (t.coming && t.y > (mine && phase !== 'down' ? LIFT : 0) - 1) t.coming = false;
+      busy = spring(t, 'q', 'vq', 0, SQUASH, dt, 0.0008) || busy;
+      t.grey = toward(t.grey, picked && !mine && !(blooming && !s.wave.r) ? 1 : 0, picked ? 320 : 380);
+      s.edge[n] = toward(s.edge[n] || 0, mine ? 1 : 0, 180);
+    });
+
+    if (blooming && s.wave.r) {
+      busy = true;
+      s.wave.r += WAVE * dt / 1000;
+      if (s.wave.r > 200) { s.wave.r = 0; names.forEach((n) => { s.tile[n].grey = 0; }); s.blur = goal.blur = speed.blur = 0; }
+    } else if (s.wave.r) { busy = true; s.wave.r = Math.max(0, s.wave.r - 4 * WAVE * dt / 1000); }
+
+    if (bubble) {
+      const mine = picked && said === picked.id;
+      if (!mine && bubbleK === 0 && picked) { said = picked.id; bubble.set(label, s.w); busy = true; }
+      else if (mine && now < bubbleAt) busy = true;
+      else bubbleK = toward(bubbleK, mine ? 1 : 0, mine ? 340 : 110);
+    }
+    return busy;
+  }
+  function tick(now) {
+    raf = 0;
+    if (gone) return;
+    const dt = last ? Math.min(50, now - last) : 16;
+    if (last && !s.slow && ++frames > 3) {
+      spent += now - last;
+      if (frames === 15) { s.slow = spent / 12 > 28; frames = 3; spent = 0; }
+    }
+    last = now;
+    s.moving = step(now, dt);
+    draw();
+    if (s.moving) raf = requestAnimationFrame(tick);
+    else { last = 0; frames = 0; spent = 0; release(); finish(); }
+  }
+  function go() {
+    if (gone) return;
+    if (reducedMotion) { jump(); root.animate([{ opacity: 0.2 }, { opacity: 1 }], 260); finish(); return; }
+    if (!raf) { last = 0; raf = requestAnimationFrame(tick); }
+  }
+  function jump() {                              // final state at once
+    KEYS.forEach((key) => { s[key] = goal[key]; speed[key] = 0; });
+    turnAt = 0; kicks = []; s.wave.r = 0; aim();
+    s.blur = goal.blur;
+    if (phase === 'wait') phase = 'up';
+    if (phase === 'drop') phase = 'down';
+    names.forEach((n) => {
+      const mine = picked && picked.name === n;
+      s.tile[n] = { y: mine && phase === 'up' ? LIFT : 0, vy: 0, q: 0, vq: 0, grey: picked && !mine && !blooming ? 1 : 0, on: wanted(n), pit: false, sinking: false, coming: false };
+      s.edge[n] = mine ? 1 : 0;
+    });
+    if (bubble) {
+      if (picked) { said = picked.id; bubble.set(label, s.w); }
+      bubbleK = picked ? 1 : 0;
+    }
+    s.moving = false;
+    draw();
+    release();
+  }
+  const settled = () => (raf ? new Promise((ok) => waiting.push(ok)) : Promise.resolve());
+
+  function react(id, text = '') {
+    if (gone) return Promise.resolve();
+    if (picked && picked.id === id) {            // same topic: no replay while its tile is up
+      if (text !== label) { label = text; if (bubble && said === id) { bubble.set(label, s.w); go(); } }
+      if (phase === 'drop' || phase === 'down') again();
+      return settled();
+    }
+    const p = place(id);
+    if (!p) return reset();
+    finish();                                    // the older request is over
+    const same = picked && picked.name === p.name && phase === 'up';
+    picked = { id, ...p }; label = String(text); blooming = false; turnAt = 0;
+    goal.yaw = bestYaw(p);
+    aim();
+    const turning = Math.abs(goal.yaw - s.yaw) > 0.3, now = performance.now();
+    phase = same ? 'up' : 'wait';
+    riseAt = now + (turning ? 270 : 0);
+    bubbleAt = now + (turning ? 430 : 160);
+    if (same) tap();
+    if (swaps[id]) bring(id);
+    go();
+    return settled();
+  }
+  // The tile was put down (and perhaps the colour is back), but the visitor goes on with the same topic.
+  function again() {
+    const t = s.tile[picked.name];
+    phase = 'up'; blooming = false; kicks = [];
+    if (!t.sinking && !t.pit && !t.coming) { t.vy += 70; t.vq += 1.5; ripple(performance.now(), -26); }
+    aim();
+    go();
+  }
+  function tap() {
+    if (gone || !picked || phase !== 'up' || reducedMotion) return;
+    const t = s.tile[picked.name];
+    if (t.vy > -20) { t.vy -= 38; t.vq -= 0.5; }
+    go();
+  }
+  function land() {
+    if (gone || !picked || (phase !== 'up' && phase !== 'wait')) return;
+    phase = 'drop';
+    go();
+  }
+  function bloom() {
+    if (gone || !picked || blooming) return;
+    blooming = true;
+    if (phase !== 'down') phase = 'drop';
+    if (!s.wave.r) Object.assign(s.wave, { x: picked.x, z: picked.z, r: 1 });
+    const now = performance.now();
+    names.forEach((n) => {                       // each tile hops as the colour reaches it
+      const [x, z] = plan.tiles[n].pos;
+      kicks.push({ at: now + Math.hypot(x - picked.x, z - picked.z) / WAVE * 1000, n, vy: 34, vq: 0.7 });
+    });
+    go();
+  }
+  function reset() {
+    if (gone || (!picked && !raf && goal.yaw === 0)) return Promise.resolve();
+    finish();
+    if (picked) turnAt = performance.now() + 160;  // first the tile folds back, then the town turns
+    picked = null; label = ''; phase = ''; blooming = false; kicks = [];
+    // Start view by the shortest way.
+    const full = QUARTER * 4, turns = Math.round(s.yaw / full) * full;
+    s.yaw -= turns; goal.yaw = 0;
+    aim();
+    go();
+    return settled();
+  }
+
+  function setPadding(p = {}) {
+    Object.assign(free, { top: 0, right: 0, bottom: 0, left: 0 }, p);
+    aim(); go();
+  }
+
+  // The container changes height (keyboard, panel): keep the picture in place, then glide to the new framing.
+  const watch = new ResizeObserver(() => {
+    const { w, h } = size();
+    if (gone || (w === s.w && h === s.h) || h < 40) return;
+    const scale = s.w / 2 / s.half;
+    s.half *= w / s.w;
+    s.v += (s.h - h) / 2 / scale;
+    s.w = w; s.h = h;
+    if (bubble && said) bubble.set(label || '', w);
+    aim();
+    if (!reducedMotion) { s.moving = true; draw(); }
+    go();
+  });
+
+  // Phones may drop WebGL in the background: show the still pictures until it returns.
+  if (scene) {
+    scene.canvas.addEventListener('webglcontextlost', async (e) => {
+      if (gone) return;
+      e.preventDefault();
+      const spare = await createStill(root, base, plan).catch(() => null);
+      if (gone || !spare) return;
+      still = spare; scene.canvas.style.visibility = 'hidden';
+      draw();
+    });
+    scene.canvas.addEventListener('webglcontextrestored', () => {
+      if (gone) return;
+      if (still) { still.dispose(); still = null; }
+      scene.canvas.style.visibility = '';
+      draw();
+    });
+  }
+
+  aim();
+  jump();
+  watch.observe(root);
+
+  // Fetch the replacement tiles one at a time while nothing moves; a chosen one does not wait for its turn.
+  const later = window.requestIdleCallback ? (f) => requestIdleCallback(f, { timeout: 2000 }) : (f) => setTimeout(f, 200);
+  const queue = Object.keys(swaps).filter((id) => !own(id));
+  const next = async () => {
+    if (gone || !queue.length) return;
+    if (!raf) await fetchTile(queue.shift()).catch(() => {});
+    setTimeout(() => later(next), 120);
+  };
+  later(next);
+
+  return {
+    react, tap, land, bloom, reset, setPadding,
+    anchor(id, at) {
+      const p = place(id || (picked && picked.id));
+      if (!p) return null;
+      return where(p, at === 'front');
+    },
+    anchorTile(name, at) {
+      const p = cell(name);
+      return p && where(p, at === 'front');
+    },
+    dispose() {
+      if (gone) return;
+      gone = true;
+      cancelAnimationFrame(raf);
+      watch.disconnect();
+      if (scene) scene.dispose();
+      if (still) still.dispose();
+      root.remove();
+      finish();
+    },
+  };
+}
