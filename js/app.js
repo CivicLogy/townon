@@ -5,7 +5,7 @@ import { loadContent, recordedResult, spotOf } from './recorded.js';
 const MAX_CHARS = 100;
 const TOWN_WAIT_MS = 2500;  // the flow moves on even if the town is still loading or moving
 const TAP_LOCK_MS = 350;    // the second tap of a double tap must not hit the next screen's button
-const POINT_MS = 420;       // pole and bubble come while the town is still finishing its turn
+const POINT_MS = 200;       // pole and bubble come while the town is still finishing its turn
 const OWN_MS = 500;
 const REPLY_MS = 750;       // time to see the answer land in the AI's words before the card comes
 const SOFT_CHARS = 12;      // letters after which about two thirds of the full blur are reached

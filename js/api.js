@@ -4,10 +4,12 @@ import { localGuess, recordedResult, spotOf } from './recorded.js';
 export const SERVER_BASE = 'https://townon-judge.civiclogy.workers.dev';
 const TIMEOUT_MS = 4000;
 
-const PAUSE_MS = 400;         // ask after typing has stopped this long
+const GAP_MS = 180;           // while someone types, at most one question in this time
+const CALM_MS = 400;          // typing has stopped this long: now an unclear answer counts too
 const SLOW_MS = 1500;
-const SLOW_LIMIT = 2;         // this many slow answers end live asking for the sentence
-const MAX_LIVE_CALLS = 8;     // per sentence
+const SLOW_LIMIT = 4;         // this many slow answers end live asking for the sentence
+const MAX_OPEN = 3;           // questions on their way at the same time
+const MAX_LIVE_CALLS = 40;    // per sentence
 
 const STATUSES = ['match', 'unsure', 'not_demand'];
 
@@ -19,7 +21,7 @@ async function ask(text, content, final, signal) {
   try {
     const res = await fetch(SERVER_BASE.replace(/\/$/, '') + '/judge', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'text/plain' },   // JSON would make the browser ask for permission first, one more round trip
       body: JSON.stringify({ text, final }),
       signal: ctl.signal,
     });
@@ -62,13 +64,15 @@ export async function judge(text, content, signal) {
 // onAnswer(null | undefined, 'closed') when no more can be asked before the visitor confirms (undefined: the last spot still holds).
 export function createLive(content, onAnswer) {
   if (SERVER_BASE) fetch(SERVER_BASE.replace(/\/$/, '') + '/health').catch(() => {});   // wakes a sleeping server before the first sentence
-  let timer = 0, calls = 0, slow = 0, off = false, pending = null;
-  let current = '', asked = '', matched = '';    // matched: text of the last clear match
+  let timer = 0, calmTimer = 0, calls = 0, slow = 0, off = false, calm = false, asked = 0, shown = 0, last = 0;
+  let current = '', matched = '';                // matched: text of the last clear match
+  let now = {};                                  // topic and place that stand in the town
   const answers = new Map();                     // text -> result, for this sentence
+  const open = new Map();                        // text -> its question on the way
 
   const cancel = () => {
-    clearTimeout(timer);
-    if (pending) { pending.abort(); pending = null; asked = ''; }
+    clearTimeout(timer); clearTimeout(calmTimer); timer = 0;
+    open.forEach((ctl) => ctl.abort()); open.clear();
   };
 
   const live = {
@@ -76,55 +80,73 @@ export function createLive(content, onAnswer) {
     // A new sentence: counters start again.
     restart() {
       cancel();
-      calls = slow = 0; off = false; current = asked = matched = ''; answers.clear();
+      calls = slow = last = 0; off = calm = false; current = matched = ''; now = {}; answers.clear();
     },
     update(text) {
-      clearTimeout(timer);
       current = text;
-      if (pending && !text.startsWith(asked)) cancel();
+      calm = false;
+      clearTimeout(calmTimer);
+      open.forEach((ctl, t) => { if (!text.startsWith(t)) { ctl.abort(); open.delete(t); } });
       const known = answers.get(text) || recordedResult(text, content);   // our own examples need no server
-      if (known) { cancel(); settle(text, known); return; }
-      if (worthAsking(text, content)) timer = setTimeout(send, PAUSE_MS);
+      if (known) { answers.set(text, known); settle(text, known, ++asked); }
+      else if (worthAsking(text, content) && !timer) timer = setTimeout(send, Math.max(30, last + GAP_MS - performance.now()));
+      calmTimer = setTimeout(rest, CALM_MS);
     },
     cancel,
     resultFor: (text) => answers.get(text) || null,
     remember(text, result) { answers.set(text, result); },
   };
 
-  function settle(text, result) {
-    answers.set(text, result);
-    const spot = result.status === 'not_demand' ? null : spotOf(result.topic, result.place);
+  // Typing has stopped: the answer to exactly these words counts, whatever it says.
+  function rest() {
+    calm = true;
+    const text = withoutTrailingJamo(current), known = answers.get(text);
+    if (known) settle(text, known, asked);
+    else if (worthAsking(current, content) && !open.has(text)) send();
+  }
+
+  // While words are still coming, a building or place that stands is not taken back for a less clear answer: half a sentence often says less.
+  function settle(text, result, nr) {
+    if (nr < shown) return;                      // a newer question was answered already
+    const final = calm && text === withoutTrailingJamo(current);
+    const topic = result.status === 'not_demand' ? null : result.topic, place = result.status === 'not_demand' ? null : result.place;
+    if (!final && (!spotOf(topic, place) || (now.topic && !topic) || (now.topic === topic && now.place && !place))) return;
+    shown = nr;
+    now = { topic, place };
+    const spot = spotOf(topic, place);
     matched = spot ? text : '';
     onAnswer(spot, spot ? 'match' : 'unsure');
   }
 
   async function send() {
+    clearTimeout(timer); timer = 0;
     const text = withoutTrailingJamo(current);
-    if (pending && text === asked) return;
+    if (open.has(text)) return;
     const known = answers.get(text);
-    if (known) { settle(text, known); return; }
+    if (known) { settle(text, known, asked); return; }
     if (!SERVER_BASE || off || calls >= MAX_LIVE_CALLS) {
       const holds = matched && current.startsWith(matched);
-      if (!holds) matched = '';
+      if (!holds) { matched = ''; now = {}; }
       onAnswer(holds ? undefined : null, 'closed');
       return;
     }
-    if (pending) pending.abort();
-    const mine = pending = new AbortController();
-    asked = text;
+    if (open.size >= MAX_OPEN) { timer = setTimeout(send, GAP_MS); return; }
+    const mine = new AbortController(), nr = ++asked;
+    open.set(text, mine);
+    last = performance.now();
     calls++;
     const slowTimer = setTimeout(() => { if (++slow >= SLOW_LIMIT) off = true; }, SLOW_MS);
     try {
       const result = await ask(text, content, false, mine.signal);
       live.offline = false;
-      // Only the newest question counts, and only while the text still continues it.
-      if (pending === mine && current.startsWith(text)) settle(text, result);
+      answers.set(text, result);
+      if (current.startsWith(text)) settle(text, result, nr);
     } catch (e) {
       // 429: the server is up but refuses typing asks when busy; the confirm ask still works.
       if (!mine.signal.aborted) { off = true; live.offline = e.status !== 429; }
     } finally {
       clearTimeout(slowTimer);
-      if (pending === mine) pending = null;
+      if (open.get(text) === mine) open.delete(text);
     }
   }
   return live;
@@ -133,7 +155,6 @@ export function createLive(content, onAnswer) {
 const withoutTrailingJamo = (text) => text.replace(/[ㄱ-ㅣ]+$/, '').trim();
 
 function worthAsking(text, content) {
-  if (/(^|[^ㄱ-ㅣ])[ㄱ-ㅣ]$/.test(text)) return false;    // one loose jamo: a syllable is half typed
   const body = withoutTrailingJamo(text);
   if (content.starters.some((s) => s.text.startsWith(body))) return false;
   const starter = content.starters.find((s) => body.startsWith(s.text));

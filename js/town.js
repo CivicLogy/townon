@@ -694,7 +694,7 @@ export async function createTown(container, {
     aim();
     const turning = Math.abs(goal.yaw - s.yaw) > 0.3, now = performance.now();
     phase = same ? 'up' : 'wait';
-    riseAt = now + (turning ? 270 : 0);
+    riseAt = now + (turning ? 120 : 0);
     bubbleAt = now + (turning ? 430 : 160);
     if (swapOf(id)) bring(id);
     go();
