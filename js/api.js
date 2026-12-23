@@ -1,7 +1,7 @@
 import { localGuess, recordedResult, spotOf } from './recorded.js';
 
 // Address of the judge server, e.g. 'https://example.com'. Empty = recorded/local mode.
-export const SERVER_BASE = '';
+export const SERVER_BASE = 'https://townon-judge.civiclogy.workers.dev';
 const TIMEOUT_MS = 4000;
 
 const PAUSE_MS = 400;         // ask after typing has stopped this long
