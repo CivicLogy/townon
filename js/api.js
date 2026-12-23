@@ -26,7 +26,7 @@ export function getPass(box) {
   const script = document.createElement('script');
   script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
   script.async = true;
-  script.onload = () => window.turnstile.ready(() => window.turnstile.render(box, {
+  script.onload = () => window.turnstile.render(box, {
     sitekey: CHECK_KEY, theme: 'light', appearance: 'interaction-only',   // seen only by someone who has to tick it
     'error-callback': () => true,
     callback: async (token) => {
@@ -37,7 +37,7 @@ export function getPass(box) {
         localStorage.setItem(KEPT, pass);
       } catch { /* goes on without a pass */ }
     },
-  }));
+  });
   document.head.append(script);
 }
 
