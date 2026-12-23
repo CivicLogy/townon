@@ -44,6 +44,8 @@ function check(r, text, content) {
 
 // The answer after the visitor confirms. Always resolves; rejects only when `signal` is aborted.
 export async function judge(text, content, signal) {
+  const example = recordedResult(text, content);
+  if (example) return { ...example, failed: false };
   let failed = false;
   if (SERVER_BASE) {
     try {
@@ -53,7 +55,7 @@ export async function judge(text, content, signal) {
       failed = true;
     }
   }
-  return { ...(recordedResult(text, content) || localGuess(text, content)), failed };
+  return { ...localGuess(text, content), failed };
 }
 
 // Answers while the visitor types: onAnswer(spot, 'match') with a spot of spotOf(), onAnswer(null, 'unsure') for a sentence that shows nothing,
@@ -80,7 +82,7 @@ export function createLive(content, onAnswer) {
       clearTimeout(timer);
       current = text;
       if (pending && !text.startsWith(asked)) cancel();
-      const known = answers.get(text) || (live.offline && recordedResult(text, content));
+      const known = answers.get(text) || recordedResult(text, content);   // our own examples need no server
       if (known) { cancel(); settle(text, known); return; }
       if (worthAsking(text, content)) timer = setTimeout(send, PAUSE_MS);
     },

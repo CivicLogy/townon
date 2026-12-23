@@ -568,14 +568,14 @@ function chips(title, buttons, starters) {
 }
 
 // What stands on the start screen follows from the field alone, whatever way led there:
-// empty: title and starters; a starter without a server: its endings; anything else: nothing beside the sentence.
+// empty: title and starters; a starter: its endings; anything else: nothing beside the sentence.
 let startsShown = '';
 function syncStarts() {
   const text = cleanText(field.value);
   let mode = 'none';
   if (step === 'home' && content) {
     if (!text) mode = 'starters';
-    else if (live.offline && begun && document.activeElement !== field
+    else if (begun && document.activeElement !== field
       && (text === begun.text || begun.endings.some((e) => text === `${begun.text} ${e.text}`))) mode = 'endings';
   }
   const key = mode === 'endings' ? mode + begun.text : mode;
@@ -626,9 +626,6 @@ function start(starter, sign) {
   begun = starter;
   live.restart();
   write(starter.text + ' ');
-  if (live.offline) return;
-  field.focus();  // inside the tap, or iOS does not open the keyboard
-  field.setSelectionRange(field.value.length, field.value.length);
 }
 
 // Puts words into the field for the visitor; they are seen being typed.
@@ -642,7 +639,7 @@ function write(text) {
 const soften = (text) => town.typed(1 - Math.exp(-cleanText(text).length / SOFT_CHARS));
 const dip = () => motion.bounce($('ask'), 'scale(1.02, .95)');
 
-// Without a server the endings are tapped instead of typed. Typing still works.
+// The endings are tapped; typing one's own works too.
 function drawEndings(starter) {
   chips(T.endings, starter.endings.map((e) => button(e.text, (tap) => {
     const text = `${starter.text} ${e.text}`;
@@ -655,6 +652,12 @@ $('other').addEventListener('click', () => write(''));
 
 // The whole capsule is the field: a tap beside the line starts writing too.
 $('ask').addEventListener('click', (e) => { if (!e.target.closest('.send') && e.target !== field) field.focus(); });
+// Going on after a starter: a tap puts the cursor into it or before its last space, and the first word would stick there.
+document.addEventListener('selectionchange', () => {
+  const end = field.value.length;
+  if (begun && document.activeElement === field && field.value === begun.text + ' '
+    && field.selectionStart === field.selectionEnd && field.selectionEnd < end) field.setSelectionRange(end, end);
+});
 // Keep focus in the field until the click arrives, or the closing keyboard moves the button away.
 $('send').addEventListener('mousedown', (e) => e.preventDefault());
 $('ask').addEventListener('submit', (e) => { e.preventDefault(); submit(field.value); });
