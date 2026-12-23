@@ -310,3 +310,6 @@ main { display: contents; }
 .types > .typed:not(.typing), .types .field:not(.typing) { color: transparent; caret-color: transparent; }
 .types .field::placeholder, .types .hint { color: transparent; opacity: 0; }
 .types .send.ready { background-color: #c3c8ce; }
+
+/* Cloudflare's check whether a person is here; empty for nearly everybody. */
+#check { position: fixed; left: 50%; top: 56px; z-index: 9; transform: translateX(-50%); }

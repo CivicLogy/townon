@@ -13,6 +13,34 @@ const MAX_LIVE_CALLS = 40;    // per sentence
 
 const STATUSES = ['match', 'unsure', 'not_demand'];
 
+// The server gives a day pass to a browser that Cloudflare Turnstile takes for a real visitor's; its limits count per pass.
+// Without a pass (check blocked or not ready yet) the server still answers, from a small share for all of them together.
+export const CHECK_KEY = '0x4AAAAAAG9XNGbe3ITXiI1V';                     // public key of the Turnstile widget; empty = no check
+const KEPT = 'townon-pass';
+let pass = '';
+const today = () => new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10);
+
+export function getPass(box) {
+  if (!SERVER_BASE || !CHECK_KEY) return;
+  try { const kept = localStorage.getItem(KEPT) || ''; if (kept.split('.')[1] === today()) { pass = kept; return; } } catch { /* no storage: a new pass each visit */ }
+  const script = document.createElement('script');
+  script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+  script.async = true;
+  script.onload = () => window.turnstile.ready(() => window.turnstile.render(box, {
+    sitekey: CHECK_KEY, theme: 'light', appearance: 'interaction-only',   // seen only by someone who has to tick it
+    'error-callback': () => true,
+    callback: async (token) => {
+      try {
+        const res = await fetch(SERVER_BASE.replace(/\/$/, '') + '/pass', { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify({ token }) });
+        if (!res.ok) return;
+        pass = (await res.json()).pass;
+        localStorage.setItem(KEPT, pass);
+      } catch { /* goes on without a pass */ }
+    },
+  }));
+  document.head.append(script);
+}
+
 async function ask(text, content, final, signal) {
   const ctl = new AbortController();
   const stop = () => ctl.abort();
@@ -22,7 +50,7 @@ async function ask(text, content, final, signal) {
     const res = await fetch(SERVER_BASE.replace(/\/$/, '') + '/judge', {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain' },   // JSON would make the browser ask for permission first, one more round trip
-      body: JSON.stringify({ text, final }),
+      body: JSON.stringify({ text, final, pass }),
       signal: ctl.signal,
     });
     if (!res.ok) throw Object.assign(new Error('judge ' + res.status), { status: res.status });

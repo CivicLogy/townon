@@ -1,4 +1,4 @@
-import { createLive, judge } from './api.js';
+import { createLive, judge, getPass } from './api.js';
 import { createMotion } from './motion.js';
 import { loadContent, recordedResult, spotOf } from './recorded.js';
 
@@ -721,6 +721,7 @@ fit();
 loadContent(contentBase).then((c) => {
   content = c;
   live = createLive(c, react);
+  getPass($('check'));
   syncStarts();
   signs.arrange();
   if (field.value) typed();  // text kept by the browser, or typed before the content came
