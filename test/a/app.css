@@ -1,0 +1,354 @@
+/* Look: signs planted in the town. Every sentence is a board on a pole that stands on a tile. */
+@font-face { font-family: Pretendard; font-weight: 500; font-display: swap; src: url(../../fonts/Pretendard-Medium.woff2) format("woff2"); }
+@font-face { font-family: Pretendard; font-weight: 800; font-display: swap; src: url(../../fonts/Pretendard-ExtraBold.woff2) format("woff2"); }
+
+:root {
+  --blue: #005eb8;      /* only the bubble, the tile edge, the wordmark and the send button */
+  --bg: #e8e8e8;
+  --board: #ffffff;
+  --ink: #15181c;
+
+  /* Older people read this: nothing below 16px, sentences and buttons 20px or more. */
+  --font: Pretendard, "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", sans-serif;
+  --fs-badge: 16px;
+  --fs-label: 18px;
+  --fs-button: 20px;
+  --fs-field: 20px;
+  --line: 26px;         /* one line in the chat field, which grows upwards with its text, up to three lines */
+  --fs-sign: 22px;      /* starters, endings, answers */
+  --fs-title: 26px;     /* question */
+  --fs-home: 30px;
+  --fs-topic: 38px;     /* topic on the card */
+  --fs-bubble: clamp(34px, 9.8vw, 42px);   /* for small topics the bubble carries the whole message */
+
+  --side: 16px;
+  --gap: 10px;
+  --tap: 56px;
+  --radius: 3px;
+  --round: 8px;        /* boards and title boards: softly rounded corners */
+  --pole: 3px;
+  --spring: cubic-bezier(.2, 1.9, .4, 1);  /* motion.js puts the spring of the rising tile here */
+  --settle: .8s;
+}
+
+/* Layout */
+*, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { height: 100%; margin: 0; overflow: hidden; overscroll-behavior: none; background: var(--bg); }
+body {
+  font: 500 var(--fs-label)/1.4 var(--font); color: var(--ink); letter-spacing: -.02em;
+  -webkit-text-size-adjust: 100%; text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent; word-break: keep-all; overflow-wrap: anywhere;
+}
+h1, h2, p, ul, dl, dd, blockquote { margin: 0; padding: 0; }
+ul { list-style: none; }
+
+/* --vv-top and --vv-height follow the visible area above the on-screen keyboard (app.js). */
+.app {
+  position: fixed; left: 0; right: 0; top: var(--vv-top, 0px);
+  height: 100vh; height: var(--vv-height, 100dvh);
+  max-width: 480px; margin: 0 auto;
+  display: flex; flex-direction: column;
+}
+.top {
+  flex: none; display: flex; align-items: center; justify-content: space-between; gap: var(--gap);
+  padding: calc(8px + env(safe-area-inset-top)) calc(var(--side) + env(safe-area-inset-right)) 4px calc(var(--side) + env(safe-area-inset-left));
+}
+/* The town is drawn behind everything; the stage is the part of the screen it is kept in (app.js), so it glides between steps uncut. */
+.stage { flex: 1 1 0; min-height: 0; display: grid; place-items: center; }
+.town { position: absolute; inset: 0; }
+main { display: contents; }
+/* Title and signs of the start screen. Planted, they stand freely in the app; else they are a list above the field. */
+.starts {
+  flex: 0 1 auto; min-height: 0; overflow-y: auto; z-index: 2; display: flex; flex-direction: column; align-items: flex-start; gap: var(--gap);
+  padding: 0 calc(var(--side) + env(safe-area-inset-right)) var(--gap) calc(var(--side) + env(safe-area-inset-left));
+}
+.planted .starts, .planted .head { display: contents; }
+.head { display: flex; align-items: stretch; gap: 6px; }
+.head .back { display: grid; place-items: center; width: 48px; min-height: 46px; padding: 0; }
+.head .title-home { display: grid; align-items: center; }
+.or { padding: 4px; font-size: var(--fs-label); }
+.starts:not([data-mode=endings]) :is(.back, .or) { display: none !important; }
+.town { transition: opacity .25s ease-out; }
+.no-room .town { opacity: 0; }
+.panel {
+  flex: 0 0 auto; max-height: 78%; overflow-y: auto; overscroll-behavior: contain; z-index: 2;
+  /* 10px of room above (taken back by the margin), or the box would cut off a board that swings past its place */
+  margin-top: -10px;
+  padding: 10px calc(var(--side) + env(safe-area-inset-right)) calc(14px + env(safe-area-inset-bottom)) calc(var(--side) + env(safe-area-inset-left));
+}
+.step, .choices, .chips { display: flex; flex-direction: column; align-items: flex-start; gap: var(--gap); }
+.panel.right .step:not([data-view=home]), .panel.right .choices { align-items: flex-end; }
+.step > .choices, .step > .chips, .step > .ask, .step > .card, .step > .btn-main { align-self: stretch; }
+[data-view=wait] { min-height: 296px; }   /* close to the question's height, so the town is not resized twice */
+.ask { position: relative; display: flex; align-items: stretch; }
+.line { flex: 1 1 auto; min-width: 0; display: grid; }
+.line > * { grid-area: 1 / 1; min-width: 0; }
+.send { flex: none; }
+
+/* Start: the three starters stand on their places in the town (app.js sets the positions). */
+.planted .title-home { position: absolute; z-index: 2; left: calc(var(--side) + 4px); right: var(--side); }
+.app:not(.on) .title-home { visibility: hidden; }   /* until app.js has found its place */
+/* The town is not there yet: poles and signs wait for the tiles they stand on (app.js, for a moment only). */
+.await.planted .chips .btn, .await.planted .stem { visibility: hidden; animation: none !important; }
+.planted .chips { display: contents; }
+.planted .chips .btn { position: absolute; z-index: 2; width: max-content; max-width: calc(100% - 2 * var(--side)); }
+.stem { display: none; position: absolute; z-index: 1; width: var(--pole); background: var(--ink); pointer-events: none; }
+.planted .stem { display: block; }
+.stem::after { content: ""; position: absolute; left: -4px; top: -5px; width: 11px; height: 11px; border-radius: 50%; background: var(--ink); }
+.stem.down::after { top: auto; bottom: -5px; }
+
+/* With the keyboard open everything on the start screen moves closer together. */
+.kb .starts, .kb .chips { gap: 6px; }
+.kb .chips .btn { min-height: 46px; padding-top: 5px; padding-bottom: 6px; font-size: var(--fs-button); }
+.kb .top { padding-top: calc(4px + env(safe-area-inset-top)); padding-bottom: 4px; }
+.kb .panel { max-height: 100%; padding-bottom: 8px; }
+.low .bubble p { font-size: 31px; padding: 13px 18px 15px; border-radius: 12px; }
+
+/* min-width: with its keyboard open a small upright Android phone is also wider than high. */
+@media (orientation: landscape) and (max-height: 500px) and (min-width: 520px) {
+  .app { max-width: none; display: grid; grid-template: auto 1fr / 1fr 1fr; }
+  main { grid-column: 2; grid-row: 1 / 3; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; z-index: 2; }
+  .starts { flex: none; overflow: visible; padding-top: 10px; }
+  .panel { max-height: none; margin-top: auto; padding-top: 10px; overflow: visible; }
+  .town { right: 50%; }
+  .pole { display: none; }
+  .kb.app { grid-template: 1fr / 1fr; }
+  .kb .top, .kb .stage, .kb .town, .kb .bubble, .kb .chips { display: none; }
+  .kb main { grid-area: 1 / 1; }
+}
+
+/* Appearance */
+.top { z-index: 3; }
+.top p { height: 32px; padding: 0 4px; line-height: 32px; white-space: nowrap; }
+.wordmark button {
+  height: 44px; margin: -6px -10px; padding: 0 10px; border: 0; background: none; color: var(--blue); font: 800 19px/44px var(--font); letter-spacing: 0;
+  cursor: pointer; touch-action: manipulation;
+}
+.wordmark button:active { opacity: .6; }
+.wordmark button:focus-visible { outline: 3px solid var(--blue); outline-offset: -4px; }
+.top .badge { height: auto; display: flex; flex-direction: column; align-items: flex-end; gap: 3px; margin: 2px 0; padding: 0; line-height: 1.3; }
+.badge strong { padding: 1px 7px 2px; border: 1.5px solid #c93a32; border-radius: var(--radius); color: #c93a32; font-size: 14px; font-weight: 800; }
+.badge small { font-size: 11px; letter-spacing: -.02em; }
+
+.title {
+  padding: 13px 18px 15px; border-radius: var(--round); background: var(--ink); color: #fff;
+  font-size: var(--fs-title); font-weight: 800; line-height: 1.25; letter-spacing: -.04em; text-wrap: balance; outline: none;
+}
+.title-home { padding: 9px 14px 11px; font-size: 22px; }
+[data-mode=starters] .title-home { padding: 0 4px; background: none; color: var(--ink); }
+.planted .title-home { padding: 0; font-size: var(--fs-home); }
+[data-view=card] .title { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); }
+.notice:empty { display: none; }
+.notice, .said { padding: 8px 14px 9px; border-radius: var(--round); background: var(--board); font-size: var(--fs-label); }
+.notice { font-weight: 800; }
+.said { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+
+.btn {
+  min-height: var(--tap); padding: 9px 18px 10px; border: 0; border-radius: var(--round);
+  background: var(--board); color: var(--ink); font: 800 var(--fs-sign)/1.25 var(--font); letter-spacing: -.035em; text-align: left; cursor: pointer;
+  touch-action: manipulation; -webkit-user-select: none; user-select: none;
+}
+.btn:active { background: #d3d7db; }
+.chips .btn { padding-left: 14px; padding-right: 14px; }
+.blank::after { content: ""; display: inline-block; width: 26px; margin-left: 6px; border-bottom: 3px solid; vertical-align: -3px; }
+.btn-main { background: var(--ink); color: #fff; font-size: var(--fs-button); text-align: center; }
+.btn-main:active { background: #40474f; }
+.btn-quiet, .chips .btn-quiet { min-height: 48px; padding: 0 4px; background: none; font-size: var(--fs-button); text-decoration: underline; text-underline-offset: 5px; text-decoration-thickness: 2px; }
+
+.ask { align-items: flex-end; padding-right: 4px; border-radius: 24px; clip-path: inset(-120px -24px 0 -24px); }   /* capsule; the round send button keeps its place at the bottom */
+/* The white shape of the capsule. The field grows by whole lines at once; this edge and the words glide after it (motion.js). */
+.pad { position: absolute; inset: 0; z-index: -1; border-radius: 24px; background: var(--board); pointer-events: none; }
+.ask.grows { overflow: clip; }   /* while its words glide up from below (resize in motion.js) */
+/* While the capsule gets lower, its old upper edge is still seen above the panel's box, which gives it room for that moment. */
+@media not all and (orientation: landscape) and (max-height: 500px) and (min-width: 520px) {
+  .panel.roomy { margin-top: -36px; padding-top: 36px; }
+}
+.line { align-items: start; }
+.field, .hint { margin: 11px 0; padding: 0 8px 0 20px; }
+.field { height: calc(var(--lines, 1) * var(--line)); }   /* whole lines, so none is cut in half; --lines: grow() in app.js */
+.field {
+  border: 0; border-radius: 0; background: none; color: var(--ink);
+  font: 800 var(--fs-field)/var(--line) var(--font); letter-spacing: -.035em; word-break: keep-all; resize: none; outline: none; caret-color: var(--blue);
+  -webkit-appearance: none; appearance: none;
+}
+/* Lies under the field with the same letters, so that the example starts where the cursor stands. */
+.hint { overflow: hidden; font: 800 var(--fs-field)/var(--line) var(--font); letter-spacing: -.035em; white-space: pre-wrap; pointer-events: none; }
+.hint span { visibility: hidden; }
+.hint i { color: #a9afb6; font-style: normal; font-weight: 500; }
+.field::placeholder { color: #8d949b; opacity: 1; font-weight: 500; }
+.send { flex: none; width: 46px; height: 46px; min-height: 0; margin: 1px 0; padding: 0; border: 4px solid transparent; border-radius: 50%; background: #c3c8ce; background-clip: padding-box; color: #fff; }
+.send:active { background-color: #adb3ba; }
+.send.ready { background-color: var(--blue); }
+.send.ready:active { background-color: #004a92; }
+.send svg { width: 22px; height: 22px; }
+.send span { display: grid; place-items: center; }
+.btn:focus-visible, .ask:focus-within { outline: 3px solid var(--blue); outline-offset: 2px; }
+.send:focus-visible { outline-offset: -3px; }   /* inside the button: the capsule cuts off what looks out below it */
+.ask:focus-within { outline: none; }
+
+.card { padding: 14px 18px 17px; border-radius: 10px; background: var(--board); }
+#card-want { margin-bottom: 3px; color: var(--blue); font-size: 20px; font-weight: 800; letter-spacing: -.03em; }
+.card:not(.own) #card-want { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }   /* the sentence says it */
+#card-want:empty { display: none; }
+.own.long #card-line { font-size: 21px; }
+#card-line { font-size: clamp(26px, 7.4vw, 30px); font-weight: 800; line-height: 1.25; letter-spacing: -.045em; }
+#card-line span { display: block; text-wrap: balance; }
+
+.pole { position: absolute; left: 0; top: 0; z-index: 1; pointer-events: none; overflow: hidden; overflow: clip; transform-origin: 50% 0; }   /* its spring stops at the board it reaches */
+.pole i { display: block; width: var(--pole); height: 100%; background: var(--ink); transform-origin: 50% 0; }
+.bubble { position: absolute; left: 0; top: 0; z-index: 2; pointer-events: none; }
+.bubble p {
+  position: relative; padding: 17px 22px 19px; border-radius: 14px; background: var(--blue); color: #fff;
+  font-size: var(--fs-bubble); font-weight: 800; line-height: 1; letter-spacing: -.04em; white-space: nowrap;
+  transform-origin: var(--tail, 50%) calc(100% + 20px);
+}
+.bubble p::after {
+  content: ""; position: absolute; left: var(--tail, 50%); top: calc(100% - 1px); margin-left: -13px;
+  border: 13px solid transparent; border-top: 20px solid var(--blue); border-bottom: 0;
+}
+/* The AI passes on another person's opinion (marked as an example), then asks. */
+/* Like a chat: the AI's box on the left with its tail, the visitor's choices on the right. */
+.panel .step[data-view=question] { align-items: flex-end; }
+.panel .step[data-view=question] .choices { align-items: flex-end; }
+.step .tells { position: relative; align-self: flex-start; display: flex; flex-direction: column; gap: 5px; max-width: 100%; border-radius: 4px 16px 16px 16px; background: var(--board); color: var(--ink); }
+.tells::before { content: ""; position: absolute; left: -8px; top: 0; width: 12px; height: 13px; background: var(--board); clip-path: polygon(0 0, 100% 0, 100% 100%); }
+.tells small { color: #565d65; font-size: var(--fs-badge); font-weight: 500; letter-spacing: -.02em; }
+.tells small b { display: inline-block; margin-right: 7px; padding: 1px 7px; border-radius: 9px; background: var(--blue); color: #fff; font-weight: 800; letter-spacing: 0; }
+#honest { padding: 10px 16px 11px 14px; gap: 2px; font-size: 18px; letter-spacing: -.03em; line-height: 1.35; }
+#honest[hidden] { display: none; }
+#honest b { align-self: flex-start; margin-bottom: 3px; padding: 1px 7px; border-radius: 9px; background: var(--blue); color: #fff; font-size: var(--fs-badge); letter-spacing: 0; }
+#honest strong { font-size: 20px; font-weight: 800; }
+.tells q { quotes: "“" "”"; font-size: 21px; font-weight: 500; text-wrap: balance; }
+[data-view=question] .title { font-size: clamp(22px, 6.2vw, 26px); }
+#answers .btn { min-width: 58%; }   /* wide enough to hang on the pole */
+.answered .choices, .answered .btn-quiet { visibility: hidden; }
+.answered .typed:empty::before { content: none; }   /* sent: nothing is left to pick */
+
+/* Only used when the 3D town cannot run. */
+.flat-bubble {
+  z-index: 1; max-width: 92%;
+  padding: 17px 22px 19px; border-radius: 14px; background: var(--blue); color: #fff;
+  font-size: var(--fs-bubble); font-weight: 800; line-height: 1.1; letter-spacing: -.04em; text-align: center;
+}
+[data-step=question] .flat-bubble { align-self: end; margin-bottom: 14px; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* Copies of what leaves the screen (motion.js). A copy carries its own look and size; it never comes in again. */
+.ghosts { position: absolute; inset: 0; z-index: 1; pointer-events: none; }   /* falling boards pass behind the new ones */
+.ghosts.front { z-index: 4; }
+.ghost { position: absolute; will-change: transform, opacity; }
+.ghost, .ghost *, .ghost *::before, .ghost *::after { animation: none !important; transition: none !important; }
+.ghost > .typed { border-radius: 28px !important; background: var(--board) !important; }
+
+@media (prefers-reduced-motion: no-preference) {
+  /* Touch: presses in at once, springs back. */
+  .btn { transition: transform var(--settle) var(--spring); }
+  .btn:active { transform: scale(.93); transition-duration: .06s; }
+  .send { transition: transform var(--settle) var(--spring), background-color .18s ease-out; }
+  .send:active { transition-duration: .06s; }
+
+  .pole i { animation: grow var(--settle) var(--spring-stop, ease-out); }   /* it reaches its board and stays on it */
+  .bubble p { animation: pop var(--settle) var(--spring); transition: transform var(--settle) var(--spring); }
+
+  /* A step unrolls down the pole: each board drops out from behind the one above it.
+     --wait (app.js): the time in which what stood there before leaves; nothing arrives on top of it. */
+  .step:not([data-view=home]) > .title, .step > .said, .choices .btn, .chips .btn, .card, #honest, .notice, .step > .btn-main,
+  [data-mode=endings] .title-home, [data-mode=endings] .back {
+    animation: unroll var(--settle) var(--spring) var(--wait, 0s) backwards; transform-origin: var(--hang, 50%) 0;
+    transform-origin: min(var(--hang, 50%), 100%) 0;   /* a short board is pressed in on its own edge, not pulled over to a pole beside it */
+  }
+  .step > .said { animation-delay: calc(var(--wait, 0s) + .06s); }
+  .choices .btn:nth-child(1), .chips li:nth-child(1) .btn { animation-delay: calc(var(--wait, 0s) + .07s); }
+  .choices .btn:nth-child(2), .chips li:nth-child(2) .btn { animation-delay: calc(var(--wait, 0s) + .13s); }
+  .choices .btn:nth-child(3), .chips li:nth-child(3) .btn { animation-delay: calc(var(--wait, 0s) + .19s); }
+  .choices .btn:nth-child(n+4) { animation-delay: calc(var(--wait, 0s) + .25s); }
+  /* Words without a board come last and only fade in. */
+  .or, .step .btn-quiet, .pick .typed:empty::before { animation: show .3s ease-out calc(var(--wait, 0s) + .34s) backwards; }
+  .card { animation-name: unroll-card; animation-delay: calc(var(--wait, 0s) + .04s); }
+  #honest:not([hidden]) + .card { animation-delay: calc(var(--wait, 0s) + .12s); }
+  .step > .btn-main { animation-delay: calc(var(--wait, 0s) + .2s); }
+  /* The first row of the list of endings does not come from above: there the list, which can scroll, would cut it off. */
+  [data-mode=endings] .title-home, [data-mode=endings] .back { animation-name: unroll-top; }
+  /* After the card the chat field is new on the screen; everywhere else it simply stays. */
+  [data-from=card] .ask { animation: rise .3s ease-out var(--wait, 0s) backwards; }
+  /* One after the other: the tile lands, the AI tells, then it asks and the answers come. */
+  .step[data-view=question] > .title { animation-delay: var(--tell, .4s); }
+  #answers .btn:nth-child(1) { animation-delay: var(--ask, 1s); }
+  #answers .btn:nth-child(2) { animation-delay: calc(var(--ask, 1s) + .07s); }
+  #answers .btn:nth-child(3) { animation-delay: calc(var(--ask, 1s) + .14s); }
+  [data-view=question] .btn-quiet, [data-view=question] .typed:empty::before { animation-delay: calc(var(--ask, 1s) + .3s); }
+  /* Start: a sign unfolds from the end of its pole (--end, app.js), mostly in height, so its swing stays between its neighbours and inside the screen. */
+  .planted .chips .btn { animation: plant var(--settle) var(--spring) backwards; transform-origin: var(--hang, 50%) var(--end, 50%); }
+  /* A pole grows out of its tile after the town has turned back, and stops where its sign unfolds just as it gets there. */
+  .planted .stem { animation: grow var(--settle) var(--spring-stop, ease-out) .28s backwards; transform-origin: 50% 0; }
+  .planted .stem.down { transform-origin: 50% 100%; }
+  .planted .chips li:nth-child(2) .stem { animation-delay: .38s; }
+  .planted .chips li:nth-child(3) .stem { animation-delay: .48s; }
+  .planted .chips li:nth-child(1) .btn { animation-delay: .42s; }
+  .planted .chips li:nth-child(2) .btn { animation-delay: .52s; }
+  .planted .chips li:nth-child(3) .btn { animation-delay: .62s; }
+  /* The title is one element in every layout; another name starts its fade again. */
+  .on.planted .title-home { animation: show .35s ease-out .08s backwards; }
+  .on:not(.planted) [data-mode=starters] .title-home { animation: show-too .3s ease-out var(--wait, 0s) backwards; }
+
+  /* Waiting: the blank of the starters is written over and over. */
+  #wait-title::after { content: ""; display: inline-block; width: 26px; margin-left: 8px; border-bottom: 3px solid; vertical-align: -3px; transform-origin: 0 50%; animation: write 1s ease-in-out infinite; }
+
+  @keyframes rise { from { transform: translateY(8px); opacity: 0; } }
+  @keyframes show { from { opacity: 0; } }
+  @keyframes show-too { from { opacity: 0; } }
+  .typing span::after { animation: blink .5s steps(1) infinite alternate; }
+  @keyframes blink { to { opacity: 0; } }
+  @keyframes grow { from { transform: scaleY(0); } }
+  @keyframes pop { from { transform: scale(.55); opacity: 0; } }
+  /* How far a board comes: the spring swings a fifth of that past its place, which must stay inside the gap to the next board. */
+  /* Solid after a few frames: what leaves behind a board that comes in does not show through it. */
+  @keyframes unroll { from { transform: translateY(-14px) scaleY(.7); opacity: 0; } 30% { opacity: 1; } }
+  @keyframes unroll-top { from { transform: scaleY(.7); opacity: 0; } 30% { opacity: 1; } }
+  @keyframes unroll-card { from { transform: translateY(-12px) scaleY(.88); opacity: 0; } 30% { opacity: 1; } }   /* tall: a smaller share, or it swings over the button */
+  @keyframes plant { from { transform: scale(.8, .4); opacity: 0; } 16% { opacity: 1; } }   /* solid at once: the pole behind it does not show through */
+  @keyframes write { 0% { transform: scaleX(0); } 60%, 100% { transform: scaleX(1); } }
+}
+@media (prefers-reduced-motion: reduce) {
+  /* Only fades. The chat field stays as it is. */
+  .bubble p, .step > :not(.ask), .pole i, .chips .btn, .stem, .or, .back { animation: fade .25s ease-out; }
+  @keyframes fade { from { opacity: 0; } }
+}
+
+/* The chat field in the steps where the visitor picks: numbered boards above, the same capsule below. */
+.choices { gap: 8px; }
+.choices .btn { min-height: 50px; padding: 7px 18px 8px 10px; }
+.btn[data-n]::before {   /* data-n: app.js; a copy of the board keeps its number */
+  content: attr(data-n); display: inline-grid; place-items: center; width: 28px; height: 28px; margin-right: 10px; border-radius: 50%;
+  background: var(--ink); color: #fff; font-size: 17px; line-height: 1; letter-spacing: 0; vertical-align: 1px;
+}
+.choices .btn.picked { box-shadow: inset 0 0 0 3px var(--blue); }
+.btn[data-n].picked::before { background: var(--blue); }
+.pick { align-self: stretch; cursor: pointer; }
+.pick .send { display: grid; place-items: center; }
+.typed { flex: 1 1 auto; min-width: 0; min-height: var(--line); margin: 11px 0; padding: 0 8px 0 20px; font: 800 var(--fs-field)/var(--line) var(--font); letter-spacing: -.035em; }
+.typed:empty::before { content: attr(data-empty); color: #8d949b; font-weight: 500; }
+.step .btn-quiet { min-height: 44px; margin: -4px 0; }
+[data-view=wait] { min-height: 350px; }
+[data-view=wait] .pick { margin-top: auto; }
+.answered .choices, .answered .btn-quiet { visibility: hidden; }
+/* Low screens: field and boards take less, so that the town stays large enough. */
+@media (max-height: 700px) {
+  .step:not([data-view=home]) { gap: 7px; }
+  .choices { gap: 6px; }
+  .choices .btn { min-height: 44px; padding-top: 4px; padding-bottom: 5px; }
+  [data-view=choose] .title, [data-view=question] .title { padding: 7px 16px 9px; font-size: 22px; }
+  [data-view=wait] { min-height: 290px; }
+}
+/* Words being typed for the visitor (motion.js): a layer over the field, whose own words stay unseen meanwhile. */
+.ask > .typing { position: absolute; z-index: 1; margin: 0; height: auto; max-height: calc(3 * var(--line)); overflow: hidden; white-space: pre-wrap; word-break: keep-all; pointer-events: none; }
+.typing:empty::before, .typing.typed::before { content: none; }
+.typing span::after { content: ""; display: inline-block; width: 2px; height: 1.1em; margin: 0 -2px 0 1px; background: var(--blue); vertical-align: -.2em; }
+.types > .typed:not(.typing), .types .field:not(.typing) { color: transparent; caret-color: transparent; }
+.types .field::placeholder, .types .hint { color: transparent; opacity: 0; }
+.types .send.ready { background-color: #c3c8ce; }
+.types.kept .send.ready { background-color: var(--blue); }   /* another board is picked: the button was ready and stays so */
+
+/* Cloudflare's check whether a person is here; empty for nearly everybody. */
+#check { position: fixed; left: 50%; top: 56px; z-index: 9; transform: translateX(-50%); }
