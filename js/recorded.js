@@ -17,7 +17,7 @@ const BACKUP_PLACES = [
 const BACKUP_STARTERS = [
   ['주말에 시간이 비면', '공원에서 산책하고 싶어요', 'park'],
   ['우리 동네에 없는 건', '바다 보며 걷는 길이에요', 'seaside'],
-  ['동네에서 하나만 먼저 고친다면', '차 댈 데 없는 골목이요', 'parking'],
+  ['동네에서 하나만 먼저 고친다면', '저녁에는 맨날 골목길에 주차할 곳이 없어요', 'parking'],
 ].map(([text, ending, topic]) => ({
   text, endings: [{ text: ending, result: { status: 'match', topic, candidates: [topic] } }],
 }));

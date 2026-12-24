@@ -15,7 +15,7 @@
 <div class="app" id="app" data-step="home">
   <header class="top">
     <p class="wordmark"><button type="button" id="logo" lang="en" aria-label="TOWN:ON, 처음 화면으로">TOWN:ON</button></p>
-    <p class="badge">개발 중인 화면</p>
+    <p class="badge"><strong>개발중</strong><small>작성한 글은 외부 서버에서 처리됩니다</small></p>
   </header>
 
   <div class="town" id="town"></div>
@@ -41,11 +41,12 @@
     <section class="step" data-view="home">
       <p class="notice" id="notice" role="status"></p>
       <form class="ask" id="ask" onsubmit="return false" novalidate>
+        <i class="pad"></i>
         <label class="sr-only" for="text">동네 이야기 한 문장</label>
         <div class="line">
         <p class="hint" id="hint" aria-hidden="true" hidden><span></span><i></i></p>
         <textarea class="field" id="text" rows="1" maxlength="100" enterkeyhint="send"
-          autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="동네 이야기를 써 보세요"></textarea>
+          autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="동네에 바라는 점을 써 보세요"></textarea>
         </div>
         <button class="btn btn-main send" id="send" type="submit" aria-label="다 썼어요"><span><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg></span></button>
       </form>
@@ -54,7 +55,7 @@
     <section class="step" data-view="wait" hidden>
       <h2 class="title" tabindex="-1" id="wait-title">이야기를 살펴보고 있어요</h2>
       <blockquote class="said" data-said></blockquote>
-      <div class="ask pick" aria-hidden="true"><p class="typed"></p><span class="btn btn-main send"><span><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg></span></span></div>
+      <div class="ask pick" aria-hidden="true"><i class="pad"></i><p class="typed"></p><span class="btn btn-main send"><span><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg></span></span></div>
     </section>
 
     <section class="step" data-view="choose" hidden>
@@ -63,18 +64,18 @@
       <div class="choices" id="candidates"></div>
       <button class="btn btn-quiet" type="button" data-act="rewrite">다시 쓰기</button>
       <div class="ask pick" data-pick="choose">
-        <p class="typed" aria-live="polite" data-empty="위에서 하나 골라 보세요"></p>
+        <i class="pad"></i><p class="typed" aria-live="polite" data-empty="위에서 하나 골라 보세요"></p>
         <button class="btn btn-main send" type="button" aria-label="보내기"><span><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg></span></button>
       </div>
     </section>
 
     <section class="step" data-view="question" hidden>
       <!-- The AI passes on what another person in the town thinks, then asks. -->
-      <h2 class="title tells" tabindex="-1" id="question"><small><b lang="en">AI</b>이런 이웃 의견도 있어요 (예시)</small> <q id="worry"></q> <span id="then">이럴 땐 어떤 방법이 좋을까요?</span></h2>
+      <h2 class="title tells" tabindex="-1" id="question"><small><b lang="en">AI</b>이런 이웃 의견도 있어요 (예시)</small> <q id="worry"></q></h2>
       <div class="choices" id="answers"></div>
       <button class="btn btn-quiet" type="button" data-act="rewrite">다시 쓰기</button>
       <div class="ask pick" data-pick="question">
-        <p class="typed" aria-live="polite" data-empty="위에서 하나 골라 보세요"></p>
+        <i class="pad"></i><p class="typed" aria-live="polite" data-empty="위에서 하나 골라 보세요"></p>
         <button class="btn btn-main send" type="button" aria-label="보내기"><span><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg></span></button>
       </div>
     </section>
@@ -82,7 +83,7 @@
     <section class="step" data-view="card" hidden>
       <h2 class="title" tabindex="-1">이렇게 정리했어요</h2>
       <!-- After an own sentence: nothing here can answer it, and the page says so. -->
-      <p class="tells" id="honest" hidden><b lang="en">AI</b><strong>AI 대화는 아직 연결 전이에요</strong> <span>쓰신 말을 그대로 정리했어요</span></p>
+      <p class="tells" id="honest" hidden><b lang="en">AI</b><span>쓰신 말을 그대로 정리했어요</span></p>
       <dl class="card" id="card">
         <div class="wish"><dt class="sr-only">바라는 점과 조건</dt><dd id="card-want"></dd><dd id="card-line"></dd></div>
       </dl>

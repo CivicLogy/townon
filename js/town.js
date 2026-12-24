@@ -294,7 +294,10 @@ async function createScene(root, base, plan) {
         const down = 1 - clamp(y / 8, 0, 1), e = edges[n].group;
         e.scale.y = 2 - down; e.position.y = 1.2 + 0.55 * down;
         b.core.visible = y > 1;
-        b.bare.visible = y > 0.05; b.bare.position.y = -0.87 - y;
+        // The bare ground fills the gap under the tile and no more: at full height it would cover water and ponds, which lie below
+        // the tile's edge, whenever the tile hops a little.
+        const gap = clamp(y / 1.7, 0.01, 1);
+        b.bare.visible = y > 0.05; b.bare.scale.y = gap; b.bare.position.y = -1.72 + 0.85 * gap - y;
         b.shade.visible = y > 0.3; b.shade.position.y = 0.05 - y; b.shade.material.opacity = clamp(y / 8, 0, 1);
         b.grey.value = s.tile[n].grey;
       }
@@ -638,6 +641,12 @@ export async function createTown(container, {
     }
     return busy;
   }
+  // At the last frame there was no room for the town (the page hides it then), and now there is: it does not grow out of
+  // a dot, it is there in its new place. Padding and height change one after the other; only a frame shows a state that holds.
+  let seen = true;
+  const roomy = () => s.h - free.top - free.bottom >= 90;
+  const arrive = () => { if (!seen && roomy()) ['half', 'u', 'v'].forEach((key) => { s[key] = goal[key]; speed[key] = 0; }); };
+
   function tick(now) {
     raf = 0;
     if (gone) return;
@@ -647,14 +656,24 @@ export async function createTown(container, {
       if (frames === 15) { s.slow = spent / 12 > 28; frames = 3; spent = 0; }
     }
     last = now;
+    seen = roomy();
     s.moving = step(now, dt);
     draw();
     if (s.moving) raf = requestAnimationFrame(tick);
     else { last = 0; frames = 0; spent = 0; release(); finish(); }
   }
-  function go() {
+  // framed: only the place of the picture changes (keyboard, panel). With reduced motion a small shift (the field grew by
+  // a line) happens at once; a larger one fades in like everything else.
+  function go(framed = false) {
     if (gone) return;
-    if (reducedMotion) { jump(); root.animate([{ opacity: 0.2 }, { opacity: 1 }], 260); finish(); return; }
+    if (reducedMotion) {
+      const k = s.w / 2 / s.half, far = !framed || Math.abs(goal.u - s.u) * k > 30 || Math.abs(goal.v - s.v) * k > 30 || Math.abs(goal.half / s.half - 1) > 0.08;
+      seen = roomy();
+      jump();
+      if (far) root.animate([{ opacity: 0.5 }, { opacity: 1 }], 240);
+      finish();
+      return;
+    }
     if (!raf) { last = 0; raf = requestAnimationFrame(tick); }
   }
   function jump() {                              // final state at once
@@ -747,7 +766,9 @@ export async function createTown(container, {
 
   function setPadding(p = {}) {
     Object.assign(free, { top: 0, right: 0, bottom: 0, left: 0 }, p);
-    aim(); go();
+    aim();
+    arrive();
+    go(true);
   }
 
   // The container changes height (keyboard, panel): keep the picture in place, then glide to the new framing.
@@ -760,8 +781,9 @@ export async function createTown(container, {
     s.w = w; s.h = h;
     if (bubble && said) bubble.set(label || '', w);
     aim();
+    arrive();
     if (!reducedMotion) { s.moving = true; draw(); }
-    go();
+    go(true);
   });
 
   // Phones may drop WebGL in the background: show the still pictures until it returns.
@@ -785,6 +807,7 @@ export async function createTown(container, {
   aim();
   jump();
   watch.observe(root);
+  root.animate([{ opacity: 0 }, { opacity: 1 }], { duration: reducedMotion ? 250 : 450, easing: 'ease-out' });   // the town does not pop in
 
   // Fetch the replacement tiles one at a time while nothing moves; a chosen one does not wait for its turn.
   const later = window.requestIdleCallback ? (f) => requestIdleCallback(f, { timeout: 2000 }) : (f) => setTimeout(f, 200);
