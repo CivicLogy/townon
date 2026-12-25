@@ -1,7 +1,7 @@
 import { localGuess, recordedResult, spotOf } from './recorded.js';
 
 // Address of the judge server, e.g. 'https://example.com'. Empty = recorded/local mode.
-export const SERVER_BASE = 'https://townon-judge.civiclogy.workers.dev';
+export const SERVER_BASE = '';
 const TIMEOUT_MS = 4000;
 
 const GAP_MS = 180;           // while someone types, at most one question in this time
@@ -15,7 +15,7 @@ const STATUSES = ['match', 'unsure', 'not_demand'];
 
 // The server gives a day pass to a browser that Cloudflare Turnstile takes for a real visitor's; its limits count per pass.
 // Without a pass (check blocked or not ready yet) the server still answers, from a small share for all of them together.
-export const CHECK_KEY = '0x4AAAAAAG9XNGbe3ITXiI1V';                     // public key of the Turnstile widget; empty = no check
+export const CHECK_KEY = '';                     // public key of the Turnstile widget; empty = no check
 const KEPT = 'townon-pass';
 let pass = '';
 const today = () => new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10);
