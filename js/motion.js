@@ -161,6 +161,11 @@ export function createMotion(app, { above = () => [] } = {}) {
   }
 
   return {
+    // Slow phones: springs in a form that the phone can run by itself, without the page drawing each picture.
+    calm() {
+      document.documentElement.style.setProperty('--spring', 'cubic-bezier(.2, 1.5, .4, 1)');
+      document.documentElement.style.setProperty('--spring-stop', 'cubic-bezier(.2, .8, .3, 1)');
+    },
     ghost: (el) => ghost(el),
     resize,
     // The capsule of one step is that of the next to the eye: its upper edge glides over from where it was (top, px in the window).

@@ -351,4 +351,4 @@ main { display: contents; }
 .types.kept .send.ready { background-color: var(--blue); }   /* another board is picked: the button was ready and stays so */
 
 /* Cloudflare's check whether a person is here; empty for nearly everybody. */
-#check { position: fixed; left: 50%; top: 56px; z-index: 9; transform: translateX(-50%); }
+#check { position: fixed; left: 50%; top: 64px; width: max-content; z-index: 9; transform: translateX(-50%); }
