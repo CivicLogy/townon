@@ -1,0 +1,18 @@
+<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>움직임 비교</title>
+<style>body{margin:0;background:#e8e8e8;color:#15181c;font:800 18px/1.3 -apple-system,sans-serif;overflow:hidden}#s{padding:10px 14px;background:#111;color:#fff;font-size:15px}
+.r{position:relative;height:calc((100dvh - 44px)/3);overflow:hidden;border-bottom:1px solid #bbb}.r b{position:absolute;left:14px;top:8px;z-index:1;font-size:24px}.r img{position:absolute;left:50%;top:6%;height:88%;margin-left:-95px;width:190px;object-fit:contain;will-change:transform}</style>
+<div id="s">세 줄 가운데 어느 줄이 더 부드러운가요?</div>
+<div class="r"><b>가</b><img src="../../assets/town/still0.webp" alt=""></div><div class="r"><b>나</b><img src="../../assets/town/still0.webp" alt=""></div><div class="r"><b>다</b><img src="../../assets/town/still0.webp" alt=""></div>
+<script>
+const f=6,d=.45,T=1.8,N=40,w=f*Math.sqrt(1-d*d),spring=t=>t>=T?1:1-Math.exp(-d*f*t)*(Math.cos(w*t)+d*f/w*Math.sin(w*t));
+const P=Array.from({length:N+1},(_,i)=>i===N?1:+spring(i/N*T).toFixed(4)),A=70,[a,b,c]=document.querySelectorAll('img'),at=x=>`translateX(${(-A+2*A*x).toFixed(2)}px) scale(${(.9+.2*x).toFixed(4)})`;
+let n=0,t0=0,raf=0;
+const shown=[];
+function turn(){n++;const back=n%2===0,p=x=>back?1-x:x,o={duration:T*1000,fill:'both'};
+ b.animate(P.map(x=>({transform:at(p(x))})),o);
+ c.animate([{transform:at(p(0))},{transform:at(p(1))}],{...o,easing:`linear(${P.join(',')})`});
+ t0=performance.now();cancelAnimationFrame(raf);(function tick(){const t=(performance.now()-t0)/1000;a.style.transform=at(p(spring(t)));if(t<T)raf=requestAnimationFrame(tick)})();}
+let l=0;(function count(t){if(l)shown.push(t-l);l=t;requestAnimationFrame(count)})(performance.now());
+setInterval(()=>{const k=shown.splice(0),m=k.reduce((x,y)=>x+y,0)/k.length;document.getElementById('s').textContent='어느 줄이 더 부드러운가요?  ('+Math.round(1000/m)+')'},2200);
+setTimeout(()=>{turn();setInterval(turn,2200)},600);
+</script></html>
