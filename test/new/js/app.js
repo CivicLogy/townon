@@ -410,6 +410,7 @@ const town = (() => {
     play(move) { if (api && api[move]) api[move](); },
     anchor: (id, at) => (api ? api.anchor(id, at) : null),
     anchorTile: (name, at) => (api ? api.anchorTile(name, at) : null),
+    path: (id) => (api ? api.path(id) : null),
     pad: (padding) => { if (api) api.setPadding(padding); },
     // Resolves when the town has reacted, or after TOWN_WAIT_MS.
     // repeat: the visitor returns to a topic whose tile was put down; it comes up again. then: a move to follow it.
@@ -433,10 +434,12 @@ const signs = (() => {
   const tileOf = (id) => measure((at) => town.anchor(id, at));
   function measure(anchor) {
     const front = anchor('front');
-    if (!front) return null;
+    return front && spread(front, anchor());
+  }
+  function spread(front, up, zoom = 1) {
     const [top, bottom] = pad.split(',').map(Number), w = townBox.clientWidth, h = app.clientHeight - top - bottom;
-    const half = 0.1 * Math.min(w, h / 0.72);    // half a tile's height on screen; the whole town is always in view
-    const { x, y } = front, high = anchor().y;
+    const half = 0.1 * Math.min(w, h / 0.72) * zoom;    // half a tile's height on screen; the whole town is always in view
+    const { x, y } = front, high = up.y;
     return { x, half, front: y, middle: y - half, top: Math.min(high, y - 1.6 * half) };
   }
 
@@ -582,7 +585,7 @@ const signs = (() => {
     // It ends at another board now (one came in below, the lowest went): the pole is seen getting longer or shorter, on top of
     // what the town does to it meanwhile. The same board in another place (keyboard, the town gliding) takes the pole along at once.
     // After a step it waits until what stood on it has left (hold), so no leaving board hangs in the air.
-    if (stands && !pole.hidden && on !== held && long > 8 && next > 8 && Math.abs(next - long) > 8 && !reducedMotion)
+    if (stands && !pole.hidden && !town.path(topic) && on !== held && long > 8 && next > 8 && Math.abs(next - long) > 8 && !reducedMotion)
       pole.animate([{ transform: `scaleY(${(long / next).toFixed(3)})` }, { transform: 'scaleY(1)' }],
         { duration: 180, delay: Math.max(0, hold - performance.now()), fill: 'backwards', easing: 'cubic-bezier(.3, 0, .3, 1)', composite: 'add' });
     held = on; long = next;
@@ -591,7 +594,7 @@ const signs = (() => {
     put('long', pole, 'height', px(next));
     if (Math.abs(x - 16 - hung) > 4) { hung = x - 16; panel.style.setProperty('--hang', Math.round(hung) + 'px'); }   // only where the boards unroll from: not worth a new style on every frame
 
-    if (step === 'card') { bubble.hidden = true; return; }   // the card says the topic
+    if (step === 'card') { bubble.hidden = true; journey(w, next); return; }   // the card says the topic
     const fresh = bubble.hidden;
     bubble.hidden = false;
     if (fresh || size.key !== topic + app.className) size = { w: bubble.offsetWidth, h: bubble.offsetHeight, key: topic + app.className };
@@ -599,6 +602,36 @@ const signs = (() => {
     put('tail', bubble, '--tail', Math.round(clamp(x - left, 28, size.w - 28)) + 'px');
     const y = Math.max(stage.offsetTop + 2, at.top - size.h - 22);
     put('bubble', bubble, 'transform', `translate(${px(left)},${px(y)})`);
+    journey(w, next);
+  }
+
+  // The town plays a movement worked out ahead: pole and bubble get the same way at the same times, so all three stay together.
+  let trips = [], tripKey = '';
+  function journey(w, height) {
+    const path = town.path(topic), list = path ? path.list : [];
+    const key = list.length ? [topic, list[list.length - 1].t, step, bubble.hidden, size.w, size.h, pad, height].join() : '';
+    if (key === tripKey) return;
+    tripKey = key;
+    const old = trips;
+    trips = [];
+    if (key) {
+      const t0 = list[0].t, all = list[list.length - 1].t + path.beat - t0, poles = [], bubbles = [];
+      const ends = list.map(({ t }) => (t - t0) / all).concat(1);
+      list.forEach(({ front, top, zoom }, i) => {
+        const at = spread(front, top, zoom), x = clamp(at.x, 40, w - 40), left = clamp(x - size.w / 2, 10, Math.max(10, w - size.w - 10));
+        for (const offset of [ends[i], ends[i + 1]]) {   // like the pictures: each place holds until the next
+          poles.push({ offset, transform: `translate(${x - 1.5}px,${at.front - 2}px)` });
+          bubbles.push({ offset, transform: `translate(${left}px,${Math.max(stage.offsetTop + 2, at.top - size.h - 22)}px)` });
+        }
+      });
+      for (const [el, frames] of [[pole, poles], [bubble, bubbles]]) {
+        if (el.hidden) continue;
+        const a = el.animate(frames, { duration: all, fill: 'both' });
+        a.startTime = t0;
+        trips.push(a);
+      }
+    }
+    old.forEach((a) => a.cancel());
   }
   let hung = -99, long = 0, held = null;          // long: the length of the pole in px; held: what it ends at
   let hold = 0;                                   // until then the things of the step before are leaving
