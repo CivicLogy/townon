@@ -3,7 +3,6 @@
 // createTown(container, options) -> Promise of { react, typed, land, bloom, reset, anchor, anchorTile, setPadding, dispose }
 //   options: assetBase (folder with town/), reducedMotion, bubble (false: the page draws its own),
 //            padding { top, right, bottom, left } in px that other things cover, onFrame() after each drawn frame,
-//            calm (true: start with the movement worked out ahead, see createReel; otherwise the town finds out by itself), onCalm() when that begins,
 //            swap (for tests: replaces the list "swap" of town.json)
 //   A topic can carry a place, the name of a tile: 'library@factory' stands there instead of in its own cell; '@villa' only raises that tile.
 //   react(topicId, label)  turns the town, the topic's tile floats up, the rest turns pale and goes out of focus; the newest call wins
@@ -43,7 +42,6 @@ const WAVE = 150;                                // m/s, colour coming back
 const BLUE = 0x005eb8;
 const BLUR = 0.02, OPEN = 0.75;                  // full blur as a share of the width; share of it while no topic is shown
 const QUARTER = Math.PI / 2;
-const LAG = 27;                                  // ms per picture; a phone that takes longer gets the movement worked out ahead (createReel)
 
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
 const ease = (x, a, b) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
@@ -259,30 +257,19 @@ async function createScene(root, base, plan) {
       extra[id].mesh.rotation.y = (plan.tiles[n].turn - plan.tiles[name].turn) * QUARTER;
     },
     remove(id) { if (extra[id]) { extra[id].dispose(); delete extra[id]; } },
-    // The state s as a finished picture for a town at rest.
-    shot(s) {
-      this.draw({ ...s, moving: false, still: true });
-      const c = document.createElement('canvas');
-      c.width = canvas.width; c.height = canvas.height;
-      c.getContext('2d').drawImage(canvas, 0, 0);
-      c.style.cssText = `position:absolute;left:0;top:0;width:${s.w}px;height:${s.h}px`;
-      return c;
-    },
-    settle() { gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4)); },
     draw(s) {
       const dpr = window.devicePixelRatio || 1;
       // Fewer pixels while moving, full detail for the picture that stays.
-      const want = s.moving ? Math.min(dpr, s.slow ? 1 : 1.5) : Math.min(dpr, s.still ? 2 : 3, Math.sqrt(2.4e6 / (s.w * s.h)));
+      const want = s.moving ? Math.min(dpr, s.slow ? 1 : 1.5) : Math.min(dpr, 3, Math.sqrt(2.4e6 / (s.w * s.h)));
       if (w !== s.w || h !== s.h || ratio !== want || rest === s.moving) {
         w = s.w; h = s.h; ratio = want; rest = !s.moving;
         renderer.setPixelRatio(ratio);
         renderer.setSize(w, h);
         // The still picture is drawn larger and scaled down, which smooths the edges.
-        const more = s.moving ? 1 : clamp(Math.sqrt(3.5e6 / (canvas.width * canvas.height)), 1, s.still ? 1.5 : 2);
+        const more = s.moving ? 1 : clamp(Math.sqrt(3.5e6 / (canvas.width * canvas.height)), 1, 2);
         target.setSize(Math.round(canvas.width * more), Math.round(canvas.height * more));
         u.px.value.set(1 / canvas.width, 1 / canvas.height);
       }
-      if (s.crop) { renderer.setScissorTest(true); renderer.setScissor(0, s.h - s.crop, s.w, s.crop); } else renderer.setScissorTest(false);
       const hw = s.half, hh = hw * h / w;
       cam.left = -hw; cam.right = hw; cam.top = hh; cam.bottom = -hh;
       cam.position.set(0, 0, 0).addScaledVector(right, s.u).addScaledVector(up, s.v).addScaledVector(dir, DIST);
@@ -328,7 +315,7 @@ async function createScene(root, base, plan) {
       }
       u.spot.value.set(s.x, s.z);
       u.most.value = Math.max(1, s.blur * ratio);
-      u.count.value = sharp ? 0 : s.moving ? 28 : s.still ? 48 : 96;
+      u.count.value = sharp ? 0 : s.moving ? 28 : 96;
       // Samples read a copy of the picture reduced to about the distance between them, so no grid shows.
       u.step0.value = Math.max(0, Math.log2(1.4 * u.most.value / Math.sqrt(u.count.value || 1) * target.width / canvas.width));
       renderer.setRenderTarget(target);
@@ -385,71 +372,6 @@ async function createStill(root, base, plan) {
   };
 }
 
-/* ---------- the movement worked out ahead and played by the phone itself ---------- */
-
-// For phones that hold pages back (low power mode) or draw slowly. The town moves by the same rules, but a little ahead of
-// time: every few pictures form a strip, and the phone passes the strips through a window at 60 pictures a second.
-const BEAT = 1000 / 60, COLS = 3, ROWS = 2, AHEAD = 300;  // ms per picture; pictures per strip, at most; ms worked out ahead
-function createReel(root) {
-  const box = document.createElement('div');
-  box.style.cssText = 'position:absolute;inset:0;overflow:hidden';
-  root.prepend(box);
-  let shows = [];                                // what stands in the window now or soon: { el, sheet, w, h, cols, n, beat, from, until, made, motion }
-  const clock = () => document.timeline.currentTime ?? performance.now();
-  const OUT = 'translate(-300vw,0px)';
-  // One movement of the picture says all: outside the window, picture after picture inside it, outside again. So the phone
-  // needs nothing from the page at the moment of a change. Without `until` the last picture stays.
-  function run(it) {
-    const end = Math.min(it.until, it.from + it.n * it.beat), all = Math.max(end, it.until < Infinity ? it.until : end) - it.made, frames = [];
-    let last = 0;
-    const hold = (a, b, transform) => { if (b > a) for (const x of [a, b]) frames.push({ offset: last = Math.min(1, Math.max(last, (x - it.made) / all)), transform }); };
-    hold(it.made, it.from, OUT);
-    for (let k = 0; k < it.n; k++) {
-      const a = it.from + k * it.beat, b = k === it.n - 1 && it.until < Infinity ? it.until : a + it.beat;
-      hold(Math.min(a, it.until), Math.min(b, it.until), `translate(${-(k % it.cols) * it.w}px,${-Math.floor(k / it.cols) * it.h}px)`);
-    }
-    if (it.until < Infinity) frames.push({ offset: 1, transform: OUT });
-    const old = it.motion;
-    it.motion = it.sheet.animate(frames, { duration: all, fill: 'both' });
-    it.motion.startTime = it.made;
-    old?.cancel();
-  }
-  function enter(it) {
-    shows = shows.filter((s) => s.el.isConnected);
-    shows.forEach((s) => {
-      if (s.until <= it.from) return;
-      s.until = it.from;
-      if (s.until <= s.from) { s.motion.cancel(); s.el.remove(); return; }   // never seen
-      run(s);
-      clearTimeout(s.end);
-      s.end = setTimeout(() => s.el.remove(), s.until - clock() + 150);
-    });
-    box.append(it.el);
-    run(it);
-    shows.push(it);
-  }
-  return {
-    clock,
-    // A sheet for some pictures of W x H pixels, W0 pixels per px of the page, in a window as large as one picture.
-    // Safari cuts sheets over 2000 px into pieces and leaves out those it does not see coming: a large screen gets fewer pictures.
-    strip(W, H, W0) {
-      const w = W / W0, h = H / W0, cols = clamp(Math.floor(1950 / w), 1, COLS), rows = clamp(Math.floor(1950 / h), 1, ROWS), el = document.createElement('div'), sheet = document.createElement('canvas');
-      el.style.cssText = `position:absolute;left:0;top:0;width:${w}px;height:${h}px;overflow:hidden`;
-      sheet.width = W * cols; sheet.height = H * rows;
-      sheet.style.cssText = `position:absolute;left:0;top:0;width:${w * cols}px;height:${h * rows}px;will-change:transform;transform:${OUT}`;
-      el.append(sheet);
-      return { el, sheet, w, h, cols, room: cols * rows, g: sheet.getContext('2d') };
-    },
-    // Shows the n pictures of a strip from `when` on, each for `beat` ms; the last one stays until something else comes.
-    play: ({ el, sheet, w, h, cols }, n, beat, when) => enter({ el, sheet, w, h, cols, n, beat, from: when, until: Infinity, made: Math.min(when, clock()) - 1 }),
-    rest(el, when) {
-      el.style.willChange = 'transform'; el.style.transform = OUT;
-      enter({ el, sheet: el, w: 0, h: 0, cols: 1, n: 1, beat: 1, from: when, until: Infinity, made: Math.min(when, clock()) - 1 });
-    },
-    hide(on) { box.style.visibility = on ? 'hidden' : ''; },
-  };
-}
-
 /* ---------- speech bubble ---------- */
 
 function createBubble(root) {
@@ -488,10 +410,8 @@ function createBubble(root) {
 /* ---------- town ---------- */
 
 export async function createTown(container, {
-  assetBase = 'assets/', reducedMotion = false, bubble: ownBubble = true, padding = {}, onFrame = null, swap = null, calm = false, onCalm = null,
+  assetBase = 'assets/', reducedMotion = false, bubble: ownBubble = true, padding = {}, onFrame = null, swap = null,
 } = {}) {
-  const pace = [];                               // ms between pictures while the files load; the middle one counts, single hitches do not
-  let pacing = requestAnimationFrame(function beat(t) { pace.push(t); pacing = pace.length < 60 ? requestAnimationFrame(beat) : 0; });
   const base = assetBase.replace(/\/?$/, '/') + 'town/';
   const plan = await get(`${base}town.json`, 'json');
 
@@ -548,7 +468,7 @@ export async function createTown(container, {
   // on: topic whose tile stands here instead of the town's own (null: own); flip: { to, a, va } while the tile turns over to another one.
   names.forEach((n) => { s.tile[n] = { y: 0, vy: 0, q: 0, vq: 0, grey: 0, on: null, flip: null }; });
   const heightOf = (n, on) => (on ? swapOf(on).top || plan.tiles[swapOf(on).tile].top : plan.tiles[n].top);
-  const topOf = (n, st = s) => { const { on, flip } = st.tile[n], h = heightOf(n, on); return flip ? h + (heightOf(n, flip.to) - h) * ease(flip.a, 0.9, 2.3) : h; };
+  const topOf = (n) => { const { on, flip } = s.tile[n], h = heightOf(n, on); return flip ? h + (heightOf(n, flip.to) - h) * ease(flip.a, 0.9, 2.3) : h; };
   const goal = { yaw: 0 }, speed = {};
   // phase of the chosen tile: wait (the town turns) -> up -> drop -> down
   let level = reducedMotion ? 1 : 0;             // share of the full blur, see typed()
@@ -574,7 +494,7 @@ export async function createTown(container, {
       if (gone || !picked || picked.id !== id) { delete live[id]; return; }
       scene.add(id, { bin, pic }, it.cell, it.made);
       live[id] = 'ready';
-      if (reducedMotion || (!raf && !reel)) go(); else if (reel) { wish(); go(); }
+      if (reducedMotion || !raf) go();
     } catch (e) {
       delete live[id];
       console.info('town: the tile stays (' + e.message + ')');
@@ -620,102 +540,22 @@ export async function createTown(container, {
   const KEYS = ['yaw', 'half', 'u', 'v', 'x', 'z', 'blur'];
   const NEAR_ENOUGH = { yaw: 0.002, half: 0.05, u: 0.05, v: 0.05, x: 0.1, z: 0.1, blur: 0.1 };
 
-  function where(p, front, st = s) {
-    const k = st.w / 2 / st.half, [x, z] = spin(p.x, p.z, st.yaw), lift = still ? 0 : st.tile[p.name].y;
-    const high = front ? lift : Math.max(2, lift + topOf(p.name, st) + 0.5 + p.over);
-    const r = front ? plan.cell / 2 * Math.max(Math.abs(Math.cos(st.yaw)), Math.abs(Math.sin(st.yaw))) : 0;
-    const X = st.w / 2 + (across(x, z) - st.u) * k;
-    const Y = st.h / 2 - (upward(x + r, high, z + r) - st.v) * k;
-    return { x: X, y: Y, visible: X >= 0 && X <= st.w && Y >= 0 && Y <= st.h };
-  }
-  // How it will stand when the movement is over: signs are laid out for that, and path() says how they get there.
-  function final() {
-    const up = picked && (phase === 'wait' || phase === 'up'), tile = {};
-    names.forEach((n) => { const mine = picked && picked.name === n; tile[n] = { y: mine && up ? FLOAT : 0, on: mine ? wanted(n) : null, flip: null }; });
-    return { w: s.w, h: s.h, yaw: goal.yaw, half: goal.half, u: goal.u, v: goal.v, tile };
+  function where(p, front) {
+    const k = s.w / 2 / s.half, [x, z] = spin(p.x, p.z, s.yaw), lift = still ? 0 : s.tile[p.name].y;
+    const high = front ? lift : Math.max(2, lift + topOf(p.name) + 0.5 + p.over);
+    const r = front ? plan.cell / 2 * Math.max(Math.abs(Math.cos(s.yaw)), Math.abs(Math.sin(s.yaw))) : 0;
+    const X = s.w / 2 + (across(x, z) - s.u) * k;
+    const Y = s.h / 2 - (upward(x + r, high, z + r) - s.v) * k;
+    return { x: X, y: Y, visible: X >= 0 && X <= s.w && Y >= 0 && Y <= s.h };
   }
   function draw() {
     if (gone) return;
-    if (still || !reel) (still || scene).draw(s);
+    (still || scene).draw(s);
     if (bubble) {
       const p = said && place(said);
       if (p) { const { x, y } = where(p); bubble.place(x, y - 2, bubbleK, s.w, free.top); }
     }
     if (onFrame) onFrame();
-  }
-
-  cancelAnimationFrame(pacing);
-  const gaps = pace.slice(1).map((t, i) => t - pace[i]).sort((a, b) => a - b);
-  // Phones that draw slowly: the movement is worked out ahead (createReel).
-  let reel = null, tired = (calm || (gaps.length > 7 && gaps[gaps.length >> 1] > LAG)) && !!window.structuredClone;
-  let tape = [], pump = 0, planned = 0, joint = 0, lead = 60, beat = BEAT, busyReel = false, lowAtRest = free.bottom;   // tape: what is shown when, [{ t, snap }]
-  const take = () => structuredClone({ s, speed, kicks, phase });
-  function put(snap) {
-    const c = structuredClone(snap);
-    Object.assign(s, c.s); Object.assign(speed, c.speed); kicks = c.kicks; phase = c.phase;
-  }
-  const seenAt = (t) => { let k = tape.length - 1; while (k > 0 && tape[k].t > t) k--; return tape[k]; };
-  function startReel() {
-    reel = createReel(root);
-    s.moving = false;
-    reel.rest(scene.shot(s), 0);
-    scene.canvas.style.visibility = 'hidden';
-    if (onCalm) onCalm();
-  }
-  // A new wish: it takes over from what is seen a moment from now, so nothing jumps. Before any change of the state.
-  function wish() {
-    if (!reel || still || planned) return;
-    joint = reel.clock() + lead;
-    if (!tape.length) tape = [{ t: reel.clock() - beat, snap: { ...take(), low: lowAtRest } }];   // at rest: it stands like this until then
-    else { const k = seenAt(joint); put(k.snap); tape = tape.filter((f) => f.t <= k.t); }
-  }
-  function plan_() {
-    if (planned) return;
-    clearTimeout(pump); pump = 0; busyReel = true;
-    // The page lays itself out first (the box may change its size), so one tap is worked out once.
-    planned = requestAnimationFrame(() => { planned = setTimeout(() => { planned = 0; work(true); }, 0); });
-  }
-  function work(first = false) {
-    pump = 0;
-    if (gone || still) return;
-    const t0 = reel.clock();
-    let when = first ? joint : tape[tape.length - 1].t + beat;
-    if (first) s.slow = false;
-    const low = Math.min(...tape.slice(-1).map((f) => f.snap.low), free.bottom);
-    const ratio = Math.min(window.devicePixelRatio || 1, 1.5), W = Math.max(1, Math.floor(s.w * ratio)), 
-      // Only the part of the box where the town is or was; the rest lies under the boards.
-      tall = Math.min(s.h, s.h - Math.min(free.bottom, low) + 40), H = Math.max(1, Math.floor(tall * ratio));
-    const strip = reel.strip(W, H, ratio), made = [];
-    let n = 0, more = true;
-    while (n < strip.room && more) {
-      seen = roomy();
-      more = step(when + n * beat, beat);
-      scene.draw({ ...s, moving: true, crop: tall });
-      strip.g.drawImage(scene.canvas, 0, 0, W, H, n % strip.cols * W, Math.floor(n / strip.cols) * H, W, H);
-      made.push({ ...take(), low: more ? low : free.bottom }); n++;
-    }
-    scene.settle();                               // waits until the pictures are really there
-    const cost = reel.clock() - t0, late = Math.max(0, reel.clock() + 6 - when);
-    if (late) { when += late; kicks.forEach((k) => { k.at += late; }); made.forEach((m) => m.kicks.forEach((k) => { k.at += late; })); riseAt += late; turnAt += late; }
-    if (first) lead = clamp(lead * 0.5 + (cost + 40) * 0.5, 45, 160);
-    if (cost > n * beat * 0.8 && beat < 30) beat = BEAT * 2;   // too slow for 60: an even 30
-    reel.play(strip, n, beat, when);
-    if (first) tape = tape.filter((f) => f.t < when);
-    made.forEach((snap, k) => tape.push({ t: when + k * beat, snap }));
-    const now = reel.clock();
-    while (tape.length > 2 && tape[1].t < now - 200) tape.shift();
-    if (onFrame) onFrame();
-    if (more) pump = setTimeout(work, Math.max(0, when + n * beat - AHEAD - now));
-    else {
-      const end = when + n * beat;
-      pump = setTimeout(() => {
-        pump = 0;
-        if (gone || still) return;
-        s.moving = false;
-        reel.rest(scene.shot(s), Math.max(end, reel.clock() + 30));
-        pump = setTimeout(() => { pump = 0; tape = []; busyReel = false; lowAtRest = free.bottom; release(); finish(); if (onFrame) onFrame(); }, Math.max(0, end - reel.clock()));
-      }, 0);
-    }
   }
 
   let raf = 0, last = 0, frames = 0, spent = 0, waiting = [];
@@ -813,7 +653,7 @@ export async function createTown(container, {
     const dt = last ? Math.min(50, now - last) : 16;
     if (last && !s.slow && ++frames > 3) {
       spent += now - last;
-      if (frames === 15) { s.slow = spent / 12 > LAG; tired = tired || (s.slow && !!window.structuredClone); frames = 3; spent = 0; }
+      if (frames === 15) { s.slow = spent / 12 > 28; frames = 3; spent = 0; }
     }
     last = now;
     seen = roomy();
@@ -826,8 +666,6 @@ export async function createTown(container, {
   // a line) happens at once; a larger one fades in like everything else.
   function go(framed = false) {
     if (gone) return;
-    if (tired && !raf && !reel && scene && !still && !reducedMotion) { startReel(); joint = reel.clock() + lead; }
-    if (reel && !still) { plan_(); return; }
     if (reducedMotion) {
       const k = s.w / 2 / s.half, far = !framed || Math.abs(goal.u - s.u) * k > 30 || Math.abs(goal.v - s.v) * k > 30 || Math.abs(goal.half / s.half - 1) > 0.08;
       seen = roomy();
@@ -857,7 +695,7 @@ export async function createTown(container, {
     draw();
     release();
   }
-  const settled = () => (raf || busyReel ? new Promise((ok) => waiting.push(ok)) : Promise.resolve());
+  const settled = () => (raf ? new Promise((ok) => waiting.push(ok)) : Promise.resolve());
 
   function react(id, text = '') {
     if (gone) return Promise.resolve();
@@ -869,7 +707,6 @@ export async function createTown(container, {
     const p = place(id);
     if (!p) return reset();
     finish();                                    // the older request is over
-    wish();
     const same = picked && picked.name === p.name && phase === 'up';
     picked = { id, ...p }; label = String(text); blooming = false; turnAt = 0;
     goal.yaw = bestYaw(p);
@@ -884,7 +721,6 @@ export async function createTown(container, {
   }
   // The tile was put down (and perhaps the colour is back), but the visitor goes on with the same topic.
   function again() {
-    wish();
     const t = s.tile[picked.name];
     phase = 'up'; blooming = false; kicks = [];
     if (!t.flip) { t.vy += 70; t.vq += 1.5; ripple(performance.now(), -26); }
@@ -893,22 +729,18 @@ export async function createTown(container, {
   }
   // k 0..1: how far the words have come. The more is written, the more the rest goes out of focus.
   function typed(k) {
-    if (reel && k < 1) k = Math.round(k * 3) / 3;      // a movement for each third, not for each letter
     if (gone || reducedMotion || k === level) return;
-    wish();
     level = k;
     aim();
     if (goal.blur !== s.blur) go();
   }
   function land() {
     if (gone || !picked || (phase !== 'up' && phase !== 'wait')) return;
-    wish();
     phase = 'drop';
     go();
   }
   function bloom() {
     if (gone || !picked || blooming) return;
-    wish();
     blooming = true;
     if (phase !== 'down') phase = 'drop';
     if (!s.wave.r) Object.assign(s.wave, { x: picked.x, z: picked.z, r: 1 });
@@ -920,9 +752,8 @@ export async function createTown(container, {
     go();
   }
   function reset() {
-    if (gone || (!picked && !raf && !busyReel && goal.yaw === 0)) return Promise.resolve();
+    if (gone || (!picked && !raf && goal.yaw === 0)) return Promise.resolve();
     finish();
-    wish();
     if (picked) turnAt = performance.now() + 160;  // first the tile folds back, then the town turns
     picked = null; label = ''; phase = ''; blooming = false; kicks = [];
     // Start view by the shortest way.
@@ -934,7 +765,6 @@ export async function createTown(container, {
   }
 
   function setPadding(p = {}) {
-    wish();
     Object.assign(free, { top: 0, right: 0, bottom: 0, left: 0 }, p);
     aim();
     arrive();
@@ -945,7 +775,6 @@ export async function createTown(container, {
   const watch = new ResizeObserver(() => {
     const { w, h } = size();
     if (gone || (w === s.w && h === s.h) || h < 40) return;
-    wish();
     const scale = s.w / 2 / s.half;
     s.half *= w / s.w;
     s.v += (s.h - h) / 2 / scale;
@@ -953,7 +782,7 @@ export async function createTown(container, {
     if (bubble && said) bubble.set(label || '', w);
     aim();
     arrive();
-    if (!reducedMotion && !reel) { s.moving = true; draw(); }
+    if (!reducedMotion) { s.moving = true; draw(); }
     go(true);
   });
 
@@ -964,13 +793,12 @@ export async function createTown(container, {
       e.preventDefault();
       const spare = await createStill(root, base, plan).catch(() => null);
       if (gone || !spare) return;
-      still = spare; scene.canvas.style.visibility = 'hidden'; reel?.hide(true); clearTimeout(pump); tape = []; busyReel = false;
+      still = spare; scene.canvas.style.visibility = 'hidden';
       draw();
     });
     scene.canvas.addEventListener('webglcontextrestored', () => {
       if (gone) return;
       if (still) { still.dispose(); still = null; }
-      if (reel) { reel.hide(false); wish(); go(); return; }
       scene.canvas.style.visibility = '';
       draw();
     });
@@ -978,7 +806,6 @@ export async function createTown(container, {
 
   aim();
   jump();
-  if (tired && scene && !reducedMotion) startReel();
   watch.observe(root);
   root.animate([{ opacity: 0 }, { opacity: 1 }], { duration: reducedMotion ? 250 : 450, easing: 'ease-out' });   // the town does not pop in
 
@@ -997,19 +824,11 @@ export async function createTown(container, {
     anchor(id, at) {
       const p = place(id || (picked && picked.id));
       if (!p) return null;
-      return where(p, at === 'front', reel && !still ? final() : s);
+      return where(p, at === 'front');
     },
     anchorTile(name, at) {
       const p = cell(name);
-      return p && where(p, at === 'front', reel && !still ? final() : s);
-    },
-    // Only while the movement is worked out ahead: where the topic's tile stands at which time of document.timeline,
-    // [{ t, front, top }] from now on as far as it is known, and ms per picture. Otherwise null.
-    path(id) {
-      const p = reel && !still && tape.length && place(id);
-      if (!p) return null;
-      const now = seenAt(reel.clock() - beat).t, k = goal.half;
-      return { beat, list: tape.filter((f) => f.t >= now).map(({ t, snap }) => ({ t, front: where(p, true, snap.s), top: where(p, false, snap.s), zoom: k / snap.s.half })) };
+      return p && where(p, at === 'front');
     },
     dispose() {
       if (gone) return;
