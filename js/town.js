@@ -3,6 +3,7 @@
 // createTown(container, options) -> Promise of { react, typed, land, bloom, reset, anchor, anchorTile, setPadding, dispose }
 //   options: assetBase (folder with town/), reducedMotion, bubble (false: the page draws its own),
 //            padding { top, right, bottom, left } in px that other things cover, onFrame() after each drawn frame,
+//            gentle (true: calmer movement from the start; otherwise the town finds out by itself, see GENTLE),
 //            swap (for tests: replaces the list "swap" of town.json)
 //   A topic can carry a place, the name of a tile: 'library@factory' stands there instead of in its own cell; '@villa' only raises that tile.
 //   react(topicId, label)  turns the town, the topic's tile floats up, the rest turns pale and goes out of focus; the newest call wins
@@ -42,6 +43,11 @@ const WAVE = 150;                                // m/s, colour coming back
 const BLUE = 0x005eb8;
 const BLUR = 0.02, OPEN = 0.75;                  // full blur as a share of the width; share of it while no topic is shown
 const QUARTER = Math.PI / 2;
+// A phone in low power mode shows a page only about 25 pictures a second, however little there is to draw. There everything
+// goes about half as fast and comes to rest without a swing, so that the way from one picture to the next stays short.
+const LAG = 27;                                  // ms between pictures from which on that is so
+const QUICK = { turn: TURN, rise: RISE, fold: FOLD, over: TURNOVER, follow: 11.5, fall: FALL, wave: WAVE, hop: 1 };
+const GENTLE = { turn: [6, 1], rise: [8, 1], fold: [9, 1], over: [7, 1], follow: 6.5, fall: 330, wave: 80, hop: 0 };
 
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
 const ease = (x, a, b) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
@@ -410,8 +416,20 @@ function createBubble(root) {
 /* ---------- town ---------- */
 
 export async function createTown(container, {
-  assetBase = 'assets/', reducedMotion = false, bubble: ownBubble = true, padding = {}, onFrame = null, swap = null,
+  assetBase = 'assets/', reducedMotion = false, bubble: ownBubble = true, padding = {}, onFrame = null, swap = null, gentle = false,
 } = {}) {
+  // Pictures a second while the page itself has little to do; the middle value counts, single hitches do not.
+  let go_ = gentle ? GENTLE : QUICK;
+  function pace(done) {
+    const list = [];
+    let before = 0;
+    requestAnimationFrame(function beat(t) {
+      if (before) list.push(t - before);
+      before = t;
+      if (list.length < 24) requestAnimationFrame(beat); else done(list.sort((a, b) => a - b)[12]);
+    });
+  }
+  pace((ms) => { if (ms > LAG) go_ = GENTLE; });
   const base = assetBase.replace(/\/?$/, '/') + 'town/';
   const plan = await get(`${base}town.json`, 'json');
 
@@ -558,7 +576,7 @@ export async function createTown(container, {
     if (onFrame) onFrame();
   }
 
-  let raf = 0, last = 0, frames = 0, spent = 0, waiting = [];
+  let raf = 0, last = 0, frames = 0, spent = 0, waiting = [], asked = false, idle = null;
   const finish = () => { const list = waiting; waiting = []; list.forEach((f) => f()); };
 
   // Spring towards a goal in small equal steps, so that it feels the same at every frame rate.
@@ -573,6 +591,7 @@ export async function createTown(container, {
   }
   // Pushes the other tiles, the nearest first.
   function ripple(now, vy) {
+    if (!go_.hop) return;
     names.forEach((n) => {
       if (n === picked.name) return;
       const [x, z] = plan.tiles[n].pos, far = Math.hypot(x - picked.x, z - picked.z) / plan.cell;
@@ -588,10 +607,10 @@ export async function createTown(container, {
       busy = true;
       return x < want ? Math.min(want, x + dt / ms) : Math.max(want, x - dt / ms);
     };
-    const f = 11.5, e = Math.exp(-f * dt / 1000);  // follows its goal without overshooting, about 0.55 s
+    const f = go_.follow, e = Math.exp(-f * dt / 1000);  // follows its goal without overshooting, about 0.55 s
     if (now < turnAt) busy = true;
     else KEYS.forEach((key) => {
-      if (key === 'yaw') { speed.pos = s.yaw; busy = spring(speed, 'pos', 'yaw', goal.yaw, TURN, dt, 0.002) || busy; s.yaw = speed.pos; return; }
+      if (key === 'yaw') { speed.pos = s.yaw; busy = spring(speed, 'pos', 'yaw', goal.yaw, go_.turn, dt, 0.002) || busy; s.yaw = speed.pos; return; }
       const d = s[key] - goal[key], v = speed[key] || 0;
       if (Math.abs(d) < NEAR_ENOUGH[key] && Math.abs(v) < NEAR_ENOUGH[key] * 10) { s[key] = goal[key]; speed[key] = 0; return; }
       const c = v + f * d;
@@ -602,7 +621,7 @@ export async function createTown(container, {
 
     if (phase === 'wait') {
       busy = true;
-      if (now >= riseAt) { phase = 'up'; const t = s.tile[picked.name]; t.vy += 70; t.vq += 1.5; ripple(now, -26); }
+      if (now >= riseAt) { phase = 'up'; const t = s.tile[picked.name]; t.vy += 70 * go_.hop; t.vq += 1.5 * go_.hop; ripple(now, -26); }
     }
     kicks = kicks.filter((k) => {
       if (now < k.at) return true;
@@ -614,14 +633,14 @@ export async function createTown(container, {
       const t = s.tile[n], mine = picked && picked.name === n;
       // Another building is wanted here: the tile goes up, turns over and, if nobody chose it, comes down again.
       if (!t.flip && wanted(n) !== t.on && t.y > CLEAR) t.flip = { to: wanted(n), a: 0, va: 0 };
-      if (t.flip && !spring(t.flip, 'a', 'va', Math.PI, TURNOVER, dt, 0.01)) { t.on = t.flip.to; t.flip = null; }
+      if (t.flip && !spring(t.flip, 'a', 'va', Math.PI, go_.over, dt, 0.01)) { t.on = t.flip.to; t.flip = null; }
       const turns = t.flip || wanted(n) !== t.on;
       if (turns) busy = true;
       if (mine && phase === 'drop' && !turns) {
         busy = true;
-        t.vy -= FALL * dt / 1000; t.y += t.vy * dt / 1000;
-        if (t.y <= 0) { t.y = 0; phase = 'down'; t.vy = 32; t.vq -= 2.6; ripple(now, 50); }
-      } else busy = spring(t, 'y', 'vy', turns || (mine && phase === 'up') ? FLOAT : 0, mine || Math.abs(t.y) < 4 ? RISE : FOLD, dt, 0.04) || busy;
+        t.vy -= go_.fall * dt / 1000; t.y += t.vy * dt / 1000;
+        if (t.y <= 0) { t.y = 0; phase = 'down'; t.vy = 32 * go_.hop; t.vq -= 2.6 * go_.hop; ripple(now, 50); }
+      } else busy = spring(t, 'y', 'vy', turns || (mine && phase === 'up') ? FLOAT : 0, mine || Math.abs(t.y) < 4 ? go_.rise : go_.fold, dt, 0.04) || busy;
       busy = spring(t, 'q', 'vq', 0, SQUASH, dt, 0.0008) || busy;
       t.grey = toward(t.grey, picked && !mine && !(blooming && !s.wave.r) ? 1 : 0, picked ? 320 : 380);
       s.edge[n] = toward(s.edge[n] || 0, mine ? 1 : 0, 180);
@@ -629,9 +648,9 @@ export async function createTown(container, {
 
     if (blooming && s.wave.r) {
       busy = true;
-      s.wave.r += WAVE * dt / 1000;
+      s.wave.r += go_.wave * dt / 1000;
       if (s.wave.r > 200) { s.wave.r = 0; names.forEach((n) => { s.tile[n].grey = 0; }); s.blur = goal.blur = speed.blur = 0; }
-    } else if (s.wave.r) { busy = true; s.wave.r = Math.max(0, s.wave.r - 4 * WAVE * dt / 1000); }
+    } else if (s.wave.r) { busy = true; s.wave.r = Math.max(0, s.wave.r - 4 * go_.wave * dt / 1000); }
 
     if (bubble) {
       const mine = picked && said === picked.id;
@@ -653,14 +672,21 @@ export async function createTown(container, {
     const dt = last ? Math.min(50, now - last) : 16;
     if (last && !s.slow && ++frames > 3) {
       spent += now - last;
-      if (frames === 15) { s.slow = spent / 12 > 28; frames = 3; spent = 0; }
+      if (frames === 15) {
+        // Few pictures: the drawing takes long, or the phone holds the page back (then fewer pixels gain nothing).
+        const slow = spent / 12 > 28;
+        if (slow && go_ === GENTLE) s.slow = false;
+        else if (slow && !asked) { asked = true; idle = () => pace((ms) => { if (ms > LAG) { go_ = GENTLE; s.slow = false; } }); s.slow = true; }
+        else s.slow = slow;
+        frames = 3; spent = 0;
+      }
     }
     last = now;
     seen = roomy();
     s.moving = step(now, dt);
     draw();
     if (s.moving) raf = requestAnimationFrame(tick);
-    else { last = 0; frames = 0; spent = 0; release(); finish(); }
+    else { last = 0; frames = 0; spent = 0; release(); finish(); if (idle) { idle(); idle = null; } }
   }
   // framed: only the place of the picture changes (keyboard, panel). With reduced motion a small shift (the field grew by
   // a line) happens at once; a larger one fades in like everything else.
@@ -723,7 +749,7 @@ export async function createTown(container, {
   function again() {
     const t = s.tile[picked.name];
     phase = 'up'; blooming = false; kicks = [];
-    if (!t.flip) { t.vy += 70; t.vq += 1.5; ripple(performance.now(), -26); }
+    if (!t.flip) { t.vy += 70 * go_.hop; t.vq += 1.5 * go_.hop; ripple(performance.now(), -26); }
     aim();
     go();
   }
@@ -745,7 +771,7 @@ export async function createTown(container, {
     if (phase !== 'down') phase = 'drop';
     if (!s.wave.r) Object.assign(s.wave, { x: picked.x, z: picked.z, r: 1 });
     const now = performance.now();
-    names.forEach((n) => {                       // each tile hops as the colour reaches it
+    if (go_.hop) names.forEach((n) => {          // each tile hops as the colour reaches it
       const [x, z] = plan.tiles[n].pos;
       kicks.push({ at: now + Math.hypot(x - picked.x, z - picked.z) / WAVE * 1000, n, vy: 34, vq: 0.7 });
     });

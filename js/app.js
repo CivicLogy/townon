@@ -370,7 +370,7 @@ async function showTopic(id, fromChoice) {
 const town = (() => {
   let level = 0, api = null, failed = false, wanted = null, shown = null, again = false, after = '';  // topic ids, null = home view
   const ready = import('./town.js')
-    .then((m) => m.createTown(townBox, { assetBase, reducedMotion, bubble: false, onFrame: () => signs.paint() }))
+    .then((m) => m.createTown(townBox, { assetBase, reducedMotion, bubble: false, onFrame: () => signs.paint(), gentle: /[?&]gentle\b/.test(location.search) }))
     .then((t) => { api = t; api.typed(level); signs.refit(); stand(); })
     .catch((e) => { console.warn('town unavailable', e); failed = true; signs.arrange(); stand(); });
   // Poles and signs of the start screen come when the tiles they stand on are there. A slow network does not hold
